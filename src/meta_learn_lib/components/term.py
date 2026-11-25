@@ -47,7 +47,7 @@ class Term[X, Y]:
 @dataclass(frozen=True)
 class Cell[X, Y](Term[X, Y]):
     step: Callable[[Par, St, X], Writer[Log, tuple[St, Y]]]
-    init: Callable[[PRNG], Env]
+    init: Callable[[Callable[[str], PRNG]], Env]
 
 
 @dataclass(frozen=True)

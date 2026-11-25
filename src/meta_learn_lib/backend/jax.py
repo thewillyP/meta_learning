@@ -4,14 +4,14 @@ import jax
 import jax.numpy as jnp
 from donotation import do
 from jaxtyping import PyTree
-from pyrsistent import PList, PVector
+from pyrsistent import PList, PVector, pmap
 
 from ..category import lens as structural
 from ..category.lib_types import Monoid, Proxy, Unit
 from ..category.lens import Lens, assocR, swap, wiring
 from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
-from ..category.writer import Writer, pure
+from ..category.writer import Writer, pure, tell
 from ..components.env import HP, Env, Log, Par, St
 from ..components.optimizer import Optimizer
 from .record import join, restrict_keys, split, without_keys
@@ -264,3 +264,13 @@ def learning_rate_log() -> Lens[Env, jax.Array, jax.Array, jax.Array, jax.Array]
         >> learning_rate().first(Proxy[tuple[jax.Array, jax.Array]]())
         >> snd(Proxy[tuple[Unit, jax.Array, jax.Array]]())
     )
+
+
+def logged[X: PyTree](_: Proxy[X], name: str, f: Callable[[X], jax.Array]) -> Lens[Env, X, X, X, X]:
+    @do()
+    def run(x: X):
+        y = f(x)
+        _ = yield from tell(Env(arrays=pmap({name: y})))
+        return pure(Proxy[Env](), x)
+
+    return autodiff(run)

@@ -13,6 +13,7 @@ type UORO_AUX = tuple[jax.Array, jax.Array]
 @register_record
 class Env(Record):
     arrays: Field[PMap[str, jax.Array]] = Field(default=pmap())
+    linears: Field[PMap[str, eqx.nn.Linear]] = Field(default=pmap())
     norms: Field[PMap[str, eqx.nn.LayerNorm | eqx.nn.GroupNorm]] = Field(default=pmap())
     optstates: Field[PMap[str, optax.OptState]] = Field(default=pmap())
     prngs: Field[PMap[str, PRNG]] = Field(default=pmap())

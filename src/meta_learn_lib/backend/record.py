@@ -37,6 +37,10 @@ def without_keys(names: frozenset[str]) -> Callable[[Env], Env]:
     return mapwise(lambda m: pmap({k: v for k, v in m.items() if k not in names}))
 
 
+def keep_left(left: Env, right: Env) -> Env:
+    return recordwise().mappend(left, without_keys(names(left))(right))
+
+
 def split(names: frozenset[str], monoid: Monoid[Env, Env]) -> Lens[Env, Env, Env, tuple[Env, Env], tuple[Env, Env]]:
     def backward(parts: tuple[Env, Env]) -> Env:
         chosen, rest = parts
@@ -53,26 +57,28 @@ def join(names: frozenset[str], monoid: Monoid[Env, Env]) -> Lens[Env, tuple[Env
     return wiring(Proxy[Env](), forward, lambda e: (restrict_keys(names)(e), without_keys(names)(e)))
 
 
+def swap_name(k: str, ab: tuple[str, str]) -> str:
+    a, b = ab
+    match (k == a, k == b):
+        case (True, _):
+            return b
+        case (_, True):
+            return a
+        case _:
+            return k
+
+
+def relabel(order: tuple[tuple[str, str], ...]) -> Callable[[Env], Env]:
+    def transpose[V](m: PMap[str, V], ab: tuple[str, str]) -> PMap[str, V]:
+        return pmap({swap_name(k, ab): v for k, v in m.items()})
+
+    return mapwise(lambda m: reduce(transpose, order, m))
+
+
 def rename[X, DX, Y, DY](
     para: ParaLens[Log, Par, Par, X, DX, Y, DY],
     transpositions: tuple[tuple[str, str], ...],
 ) -> ParaLens[Log, Par, Par, X, DX, Y, DY]:
-    def transpose[V](m: PMap[str, V], ab: tuple[str, str]) -> PMap[str, V]:
-        def swap_name(k: str) -> str:
-            a, b = ab
-            match (k == a, k == b):
-                case (True, _):
-                    return b
-                case (_, True):
-                    return a
-                case _:
-                    return k
-
-        return pmap({swap_name(k): v for k, v in m.items()})
-
-    def relabel(order: tuple[tuple[str, str], ...]) -> Callable[[Env], Env]:
-        return mapwise(lambda m: reduce(transpose, order, m))
-
     return para.reparam(wiring(Proxy[Env](), relabel(transpositions), relabel(transpositions[::-1])), para.monoid)
 
 

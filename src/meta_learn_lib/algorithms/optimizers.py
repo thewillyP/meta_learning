@@ -39,7 +39,7 @@ def exponentiated_gradient(
     wd: str,
 ) -> Callable[[HP], optax.GradientTransformation]:
     def make(h: HP) -> optax.GradientTransformation:
-        return optax.chain(scale_by_sign_of_param(), add_scalar_wd(h.arrays[wd]), base(h))
+        return optax.chain(scale_by_sign_of_param(), add_scalar_wd(h.scalars[wd]), base(h))
 
     return make
 

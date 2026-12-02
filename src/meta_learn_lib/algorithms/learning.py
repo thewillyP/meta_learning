@@ -157,14 +157,14 @@ def rflo[X, Y](
         row: Callable[[jax.Array], jax.Array],
         w0: St,
     ) -> St:
-        alpha = m.arrays[decay]
+        alpha = m.scalars[decay]
         M0 = w0.influences[influence]
         n, p = M0.shape
         J_p = immediate_influence(push, row, (n, p))
         return Env.influences[influence].set(w0, JACOBIAN((1 - alpha) * M0 + J_p))
 
     def boundary(m: Par, ds_final: St, dy: Y, ds0: jax.Array, w0: St) -> jax.Array:
-        alpha = m.arrays[decay]
+        alpha = m.scalars[decay]
         c_state, _ = jax.flatten_util.ravel_pytree(ds_final)
         c_out, _ = jax.flatten_util.ravel_pytree(dy)
         return (1 - alpha) * ((c_state + c_out) @ w0.influences[influence])

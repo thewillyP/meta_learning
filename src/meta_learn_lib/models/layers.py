@@ -7,7 +7,7 @@ from ..category.lib_types import Proxy
 from ..category.writer import Writer, pure
 from ..components.env import Env, Log, Par, St
 from ..components.term import Cell, Term
-from ..lib_types import PRNG
+from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
 from .activations import Activation, activation
 from .initializers import Init, LecunNormal, Orthogonal, Zeros, initializer
 from .norms import Norm, normalizer
@@ -15,7 +15,7 @@ from .norms import Norm, normalizer
 
 def source(name: str) -> Cell[tuple[()], jax.Array]:
     def step(p: Par, s: St, _: tuple[()]) -> Writer[Log, tuple[St, jax.Array]]:
-        return pure(Proxy[Log](), (s, p.arrays[name]))
+        return pure(Proxy[Log](), (s, p.data[name]))
 
     return Cell(step, lambda key: Env())
 
@@ -42,11 +42,11 @@ def bias(n: int, offset: tuple[str, Init]) -> Cell[jax.Array, jax.Array]:
     name, kind = offset
 
     def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
-        b = p.arrays[name]
+        b = p.biases[name]
         return pure(Proxy[Log](), (s, x + b))
 
     def init(key: Callable[[str], PRNG]) -> Env:
-        return Env(arrays=pmap({name: initializer(kind)(key(name), (n,))}))
+        return Env(biases=pmap({name: BIAS(initializer(kind)(key(name), (n,)))}))
 
     return Cell(step, init)
 
@@ -70,7 +70,7 @@ def recurrent(
     (rec, kind_rec), (inc, kind_inc), (hid, kind_hid) = w_rec, w_in, hidden
 
     def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
-        W, U, a = p.linears[rec], p.linears[inc], s.arrays[hid]
+        W, U, a = p.linears[rec], p.linears[inc], s.activations[hid]
         return pure(Proxy[Log](), (s, W(a) + U(x)))
 
     def init(key: Callable[[str], PRNG]) -> Env:
@@ -81,7 +81,7 @@ def recurrent(
                     inc: linear_module(n_in, n, kind_inc, key(inc)),
                 }
             ),
-            arrays=pmap({hid: initializer(kind_hid)(key(hid), (n,))}),
+            activations=pmap({hid: ACTIVATION(initializer(kind_hid)(key(hid), (n,)))}),
         )
 
     return Cell(step, init)
@@ -91,17 +91,21 @@ def leaky(n: int, time_constant: tuple[str, Init], hidden: tuple[str, Init]) -> 
     (tau, kind_tau), (hid, kind_hid) = time_constant, hidden
 
     def step(p: Par, s: St, a_rec: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
-        alpha, a = p.arrays[tau], s.arrays[hid]
+        alpha, a = p.scalars[tau], s.activations[hid]
         return pure(Proxy[Log](), (s, (1 - alpha) * a + alpha * a_rec))
 
     def init(key: Callable[[str], PRNG]) -> Env:
         return Env(
-            arrays=pmap(
+            scalars=pmap(
                 {
-                    tau: initializer(kind_tau)(key(tau), ()),
-                    hid: initializer(kind_hid)(key(hid), (n,)),
+                    tau: SCALAR(initializer(kind_tau)(key(tau), ())),
                 }
-            )
+            ),
+            activations=pmap(
+                {
+                    hid: ACTIVATION(initializer(kind_hid)(key(hid), (n,))),
+                }
+            ),
         )
 
     return Cell(step, init)
@@ -111,13 +115,13 @@ def store(n: int, hidden: tuple[str, Init]) -> Cell[jax.Array, jax.Array]:
     name, kind = hidden
 
     def step(p: Par, s: St, a_new: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
-        return pure(Proxy[Log](), (Env.arrays[name].set(s, a_new), a_new))
+        return pure(Proxy[Log](), (Env.activations[name].set(s, ACTIVATION(a_new)), a_new))
 
     def init(key: Callable[[str], PRNG]) -> Env:
         return Env(
-            arrays=pmap(
+            activations=pmap(
                 {
-                    name: initializer(kind)(key(name), (n,)),
+                    name: ACTIVATION(initializer(kind)(key(name), (n,))),
                 }
             )
         )

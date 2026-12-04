@@ -71,7 +71,7 @@ def optimizer(
         return restrict_keys(frozenset({optstate}))(init_optimizer(make, h, trained, optstate))
 
     return Optimizer(
-        reparam=optimizer_reparam(theta, update, monoid),
+        reparam=optimizer_reparam(lambda h, z: theta(z), update, monoid),
         targets=targets,
         state=targets | {optstate},
         init=hyperparameters,

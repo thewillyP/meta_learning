@@ -25,7 +25,7 @@ class Term[X, Y]:
     ) -> "Term[X, Y]":
         return Reparam(self, lens, monoid, seed)
 
-    def scan(self, to_reset: frozenset[str], to_scan: frozenset[str], length: int, prng: str | None) -> "Term[X, Y]":
+    def scan(self, to_reset: frozenset[str], to_scan: frozenset[str], length: int, prng: str) -> "Term[X, Y]":
         return Scan(self, to_reset, to_scan, length, prng)
 
     def batch(self, to_map: frozenset[str], size: int) -> "Term[X, Y]":
@@ -95,7 +95,7 @@ class Scan[X, Y](Term[X, Y]):
     to_reset: frozenset[str]
     to_scan: frozenset[str]
     length: int
-    prng: str | None
+    prng: str
 
 
 @dataclass(frozen=True)

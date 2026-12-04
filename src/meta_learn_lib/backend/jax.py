@@ -99,61 +99,75 @@ def scan[X, DX, Y, DY](
     prng: str,
 ) -> Mealy[Log, Par, Par, St, St, X, DX, Y, DY]:
     merge = cell.step.monoid.mappend
+    only_reset = restrict_keys(to_reset)
+    without_reset = without_keys(to_reset)
+    only_scanned = restrict_keys(to_scan)
+    without_scanned = without_keys(to_scan)
 
-    def reset(p: Par, s: St) -> Writer[Log, St]:
-        use, keep = jax.random.split(s.prngs[prng])
-        made = restrict_keys(to_reset)(start(p, PRNG(use)))
-        kept = without_keys(to_reset)(s)
-        restarted = merge(kept, made)
-        return pure(Proxy[Log](), Env.prngs[prng].set(restarted, PRNG(keep)))
+    def reset(params: Par, state: St) -> Writer[Log, St]:
+        start_key, next_key = jax.random.split(state.prngs[prng])
+        started_state = only_reset(start(params, PRNG(start_key)))
+        kept_state = without_reset(state)
+        restarted_state = merge(kept_state, started_state)
+        return pure(Proxy[Log](), Env.prngs[prng].set(restarted_state, PRNG(next_key)))
 
     restart = para_autodiff(reset, cell.step.monoid)
-    body = restart.first(Proxy[tuple[X, DX]]()) >> cell.step
+    reset_then_step = restart.first(Proxy[tuple[X, DX]]()) >> cell.step
 
     def run(
-        p_sxs: tuple[Env, tuple[Env, X]],
+        params_state_xs: tuple[Env, tuple[Env, X]],
     ) -> Writer[Env, tuple[tuple[Env, Y], Callable[[tuple[Env, DY]], Writer[Env, tuple[Env, tuple[Env, DX]]]]]]:
-        params, (state, xs) = p_sxs
-        p_share, ps = without_keys(to_scan)(params), restrict_keys(to_scan)(params)
+        params, (state, xs) = params_state_xs
+        shared_params = without_scanned(params)
+        scanned_params = only_scanned(params)
 
-        def forward(s: Env, px: tuple[Env, X]) -> tuple[Env, tuple[Env, Y, PVector[Env]]]:
-            p, x = px
-            p = merge(p_share, p)
-            w = body.arrow.get((p, (s, x)))
-            s_next, y = w.value
-            return s_next, (s, y, w.log)
+        def forward(step_state: Env, step_params_x: tuple[Env, X]) -> tuple[Env, tuple[Env, Y, PVector[Env]]]:
+            step_params, x = step_params_x
+            whole_params = merge(shared_params, step_params)
+            w = reset_then_step.arrow.get((whole_params, (step_state, x)))
+            next_step_state, y = w.value
+            return next_step_state, (step_state, y, w.log)
 
         # first element of parameters (peel index 0) defines initial state
-        first = merge(p_share, jax.tree.map(lambda a: a[0] if eqx.is_array(a) else a, ps))
-        initial = merge(without_keys(to_reset)(state), restrict_keys(to_reset)(restart.arrow.get((first, state)).value))
-        s_final, (tape, ys, logs) = filter_scan(forward, initial, (ps, xs), length)
+        first_step_params = jax.tree.map(lambda a: a[0] if eqx.is_array(a) else a, scanned_params)
+        first_params = merge(shared_params, first_step_params)
+        first_restarted_state = restart.arrow.get((first_params, state)).value
+        first_started_state = only_reset(first_restarted_state)
+        initial_state = merge(state, first_started_state)
+        final_state, (step_states, ys, logs) = filter_scan(forward, initial_state, (scanned_params, xs), length)
 
-        def backward(ds_dys: tuple[Env, DY]) -> Writer[Env, tuple[Env, tuple[Env, DX]]]:
-            ds_final, dys = ds_dys
-            ds_final = merge(ds_final, zero_cotangent_like(restrict_keys(to_reset)(s_final)))
+        def backward(grads: tuple[Env, DY]) -> Writer[Env, tuple[Env, tuple[Env, DX]]]:
+            grad_output_state, grad_ys = grads
+            zero_dropped_state = zero_cotangent_like(only_reset(final_state))
+            grad_final_state = merge(grad_output_state, zero_dropped_state)
 
             def reverse(
                 acc: tuple[Env, Env],
                 step: tuple[Env, tuple[Env, X], DY],
             ) -> tuple[tuple[Env, Env], tuple[Env, DX, PVector[Env]]]:
-                ds, dp_share = acc
-                s, (p, x), dy = step
-                p = merge(p_share, p)
-                w = body.arrow.set((p, (s, x)), (ds, dy))
-                dp, (ds_prev, dx) = w.value
-                return (ds_prev, merge(dp_share, without_keys(to_scan)(dp))), (restrict_keys(to_scan)(dp), dx, w.log)
+                grad_next_step_state, grad_shared_params_so_far = acc
+                step_state, (step_params, x), grad_y = step
+                whole_params = merge(shared_params, step_params)
+                bw = reset_then_step.arrow.set((whole_params, (step_state, x)), (grad_next_step_state, grad_y))
+                grad_whole_params, (grad_step_state, grad_x) = bw.value
+                grad_shared_params_step = without_scanned(grad_whole_params)
+                grad_shared_params_sum = merge(grad_shared_params_so_far, grad_shared_params_step)
+                grad_step_params = only_scanned(grad_whole_params)
+                return (grad_step_state, grad_shared_params_sum), (grad_step_params, grad_x, bw.log)
 
-            (ds_initial, dp_share), (dps, dxs, blogs) = filter_scan(
+            (grad_initial_state, grad_shared_params), (grad_scanned_params, grad_xs, backward_logs) = filter_scan(
                 reverse,
-                (ds_final, zero_cotangent_like(p_share)),
-                (tape, (ps, xs), dys),
+                (grad_final_state, zero_cotangent_like(shared_params)),
+                (step_states, (scanned_params, xs), grad_ys),
                 length,
                 True,
             )
-            ds_initial = merge(without_keys(to_reset)(ds_initial), zero_cotangent_like(restrict_keys(to_reset)(state)))
-            return Writer((merge(dp_share, dps), (ds_initial, dxs)), blogs)
+            grad_state = without_reset(grad_initial_state)
+            grad_params = merge(grad_shared_params, grad_scanned_params)
+            return Writer((grad_params, (grad_state, grad_xs)), backward_logs)
 
-        return Writer(((without_keys(to_reset)(s_final), ys), backward), logs)
+        output_state = without_reset(final_state)
+        return Writer(((output_state, ys), backward), logs)
 
     return Mealy(ParaLens(Lens(run), cell.step.monoid))
 

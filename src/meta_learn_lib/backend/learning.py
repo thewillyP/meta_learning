@@ -1,0 +1,224 @@
+from typing import Callable
+import equinox as eqx
+import jax
+import jax.flatten_util
+import jax.numpy as jnp
+import optax
+from donotation import do
+
+from ..category.lens import Lens
+from ..category.lib_types import Proxy
+from ..category.mealy import Mealy
+from ..category.paralens import ParaLens
+from ..category.writer import pure
+from ..components.env import Env, Log, Par, St
+from ..lib_types import JACOBIAN, PRNG
+from ..utility.distributions import SAMPLER
+from ..utility.util import zero_cotangent_like
+from .record import restrict_keys, without_keys
+
+
+def immediate_influence(
+    push: Callable[[jax.Array, jax.Array], jax.Array],
+    row: Callable[[jax.Array], jax.Array],
+    shape: tuple[int, int],
+) -> jax.Array:
+    n, p = shape
+    if n > p:
+        return jax.vmap(lambda e: push(e, jnp.zeros(n)), in_axes=0, out_axes=1)(jnp.eye(p))
+    else:
+        return jax.vmap(row)(jnp.eye(n))
+
+
+def rtrl_like[X, Y](
+    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
+    targets: frozenset[str],
+    states: frozenset[str],
+    influence: frozenset[str],
+    update_influence: Callable[
+        [
+            Par,
+            Callable[[jax.Array, jax.Array], jax.Array],
+            Callable[[jax.Array], jax.Array],
+            St,
+        ],
+        St,
+    ],
+    grad_through_influence: Callable[[Par, St, Y, jax.Array, St], jax.Array],
+) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+    merge = cell.step.monoid.mappend
+    only_targets = restrict_keys(targets)
+    without_targets = without_keys(targets)
+    only_states = restrict_keys(states)
+    without_states = without_keys(states)
+    only_influence = restrict_keys(influence)
+    without_influence = without_keys(influence)
+    only_states_and_influence = restrict_keys(states | influence)
+
+    @do()
+    def run(params_state_x: tuple[Par, tuple[St, X]]):
+        params, (whole_state, x) = params_state_x
+        cell_state = without_influence(whole_state)
+        influence_state = only_influence(whole_state)
+        _, vec_to_tracked = jax.flatten_util.ravel_pytree(eqx.filter(only_states(cell_state), eqx.is_inexact_array))
+        _, vec_to_target = jax.flatten_util.ravel_pytree(eqx.filter(only_targets(params), eqx.is_inexact_array))
+        (next_cell_state, y), pull_back = yield from cell.step.arrow.run((params, (cell_state, x)))
+        zero_other_params = zero_cotangent_like(without_targets(params))
+        zero_untracked_state = zero_cotangent_like(without_states(cell_state))
+        zero_untracked_next_state = zero_cotangent_like(without_states(next_cell_state))
+        zero_x = zero_cotangent_like(x)
+        zero_y = zero_cotangent_like(y)
+        push_forward = jax.linear_transpose(
+            lambda grads: pull_back(grads).value,
+            zero_cotangent_like((next_cell_state, y)),
+        )
+
+        def delta_through_step(delta_targets: jax.Array, delta_tracked: jax.Array) -> jax.Array:
+            delta_params = merge(zero_other_params, vec_to_target(delta_targets))
+            delta_cell_state = merge(vec_to_tracked(delta_tracked), zero_untracked_state)
+            ((delta_next_state, _),) = push_forward((delta_params, (delta_cell_state, zero_x)))
+            delta_next_tracked, _ = jax.flatten_util.ravel_pytree(only_states(delta_next_state))
+            return delta_next_tracked
+
+        def grad_through_step(grad_next_tracked: jax.Array) -> jax.Array:
+            grad_next_cell_state = merge(vec_to_tracked(grad_next_tracked), zero_untracked_next_state)
+            grad_params, _ = pull_back((grad_next_cell_state, zero_y)).value
+            grad_targets, _ = jax.flatten_util.ravel_pytree(only_targets(grad_params))
+            return grad_targets
+
+        next_influence_state = update_influence(params, delta_through_step, grad_through_step, influence_state)
+
+        @do()
+        def backward(grads: tuple[St, Y]):
+            grad_next_state, grad_y = grads
+            grad_next_cell_state = without_influence(grad_next_state)
+            grad_params_from_cell, (grad_cell_state, grad_x) = yield from pull_back((grad_next_cell_state, grad_y))
+            grad_tracked, _ = jax.flatten_util.ravel_pytree(only_states(grad_cell_state))
+            grad_params_from_influence = vec_to_target(
+                grad_through_influence(
+                    params,
+                    grad_next_cell_state,
+                    grad_y,
+                    grad_tracked,
+                    influence_state,
+                )
+            )
+            grad_params = merge(grad_params_from_cell, grad_params_from_influence)
+            grad_passed_back = without_states(grad_cell_state)
+            zero_stopped = zero_cotangent_like(only_states_and_influence(whole_state))
+            grad_whole_state = merge(grad_passed_back, zero_stopped)
+            return pure(Proxy[Log](), (grad_params, (grad_whole_state, grad_x)))
+
+        next_whole_state = merge(next_cell_state, next_influence_state)
+        return pure(Proxy[Log](), ((next_whole_state, y), backward))
+
+    return Mealy(ParaLens(Lens(run), cell.step.monoid))
+
+
+def rtrl[X, Y](
+    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
+    targets: frozenset[str],
+    states: frozenset[str],
+    influence: str,
+) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+    def update_influence(
+        params: Par,
+        push: Callable[[jax.Array, jax.Array], jax.Array],
+        row: Callable[[jax.Array], jax.Array],
+        influence_state: St,
+    ) -> St:
+        M0 = influence_state.influences[influence]
+        n, p = M0.shape
+        if n > p:
+            M1 = jax.vmap(lambda e, col: push(e, col), in_axes=(0, 1), out_axes=1)(jnp.eye(p), M0)
+        else:
+            J_p = immediate_influence(push, row, (n, p))
+            jmp_M0 = jax.vmap(lambda col: push(jnp.zeros(p), col), in_axes=1, out_axes=1)(M0)
+            M1 = jmp_M0 + J_p
+        return Env.influences[influence].set(influence_state, JACOBIAN(M1))
+
+    def grad_through_influence(
+        params: Par,
+        grad_next_state: St,
+        grad_y: Y,
+        grad_tracked: jax.Array,
+        influence_state: St,
+    ) -> jax.Array:
+        return grad_tracked @ influence_state.influences[influence]
+
+    return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+
+
+def uoro[X, Y](
+    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
+    targets: frozenset[str],
+    states: frozenset[str],
+    distribution: SAMPLER,
+    aux: str,
+    prng: str,
+) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+    def update_influence(
+        params: Par,
+        push: Callable[[jax.Array, jax.Array], jax.Array],
+        row: Callable[[jax.Array], jax.Array],
+        influence_state: St,
+    ) -> St:
+        A0, B0 = influence_state.uoros[aux]
+        key = influence_state.prngs[prng]
+        noise_key, next_key = jax.random.split(key)
+        nu = distribution(PRNG(noise_key), A0.shape)
+        jmp_A0 = push(jnp.zeros_like(B0), A0)
+        nu_J_p = row(nu)
+        rho0 = jnp.sqrt(optax.safe_norm(B0, 1e-12) / optax.safe_norm(jmp_A0, 1e-12))
+        rho1 = jnp.sqrt(optax.safe_norm(nu_J_p, 1e-12) / optax.safe_norm(nu, 1e-12))
+        A1: jax.Array = rho0 * jmp_A0 + rho1 * nu
+        B1: jax.Array = B0 / rho0 + nu_J_p / rho1
+        influence_state1 = Env.uoros[aux].set(influence_state, (A1, B1))
+        influence_state2 = Env.prngs[prng].set(influence_state1, PRNG(next_key))
+        return influence_state2
+
+    def grad_through_influence(
+        params: Par,
+        grad_next_state: St,
+        grad_y: Y,
+        grad_tracked: jax.Array,
+        influence_state: St,
+    ) -> jax.Array:
+        A0, B0 = influence_state.uoros[aux]
+        return (grad_tracked @ A0) * B0
+
+    return rtrl_like(cell, targets, states, frozenset({aux, prng}), update_influence, grad_through_influence)
+
+
+def rflo[X, Y](
+    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
+    targets: frozenset[str],
+    states: frozenset[str],
+    influence: str,
+    decay: str,
+) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+    def update_influence(
+        params: Par,
+        push: Callable[[jax.Array, jax.Array], jax.Array],
+        row: Callable[[jax.Array], jax.Array],
+        influence_state: St,
+    ) -> St:
+        alpha = params.scalars[decay]
+        M0 = influence_state.influences[influence]
+        n, p = M0.shape
+        J_p = immediate_influence(push, row, (n, p))
+        return Env.influences[influence].set(influence_state, JACOBIAN((1 - alpha) * M0 + J_p))
+
+    def grad_through_influence(
+        params: Par,
+        grad_next_state: St,
+        grad_y: Y,
+        grad_tracked: jax.Array,
+        influence_state: St,
+    ) -> jax.Array:
+        alpha = params.scalars[decay]
+        grad_next_tracked, _ = jax.flatten_util.ravel_pytree(restrict_keys(states)(grad_next_state))
+        grad_output, _ = jax.flatten_util.ravel_pytree(grad_y)
+        return (1 - alpha) * ((grad_next_tracked + grad_output) @ influence_state.influences[influence])
+
+    return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)

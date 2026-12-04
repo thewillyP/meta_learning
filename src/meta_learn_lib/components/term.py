@@ -25,29 +25,37 @@ class Term[X, Y]:
     ) -> "Term[X, Y]":
         return Reparam(self, lens, monoid, seed)
 
-    def scan(self, to_reset: frozenset[str], to_scan: frozenset[str], length: int | None) -> "Term[X, Y]":
-        return Scan(self, to_reset, to_scan, length)
+    def scan(self, to_reset: frozenset[str], to_scan: frozenset[str], length: int, prng: str | None) -> "Term[X, Y]":
+        return Scan(self, to_reset, to_scan, length, prng)
 
-    def batch(self, to_map: frozenset[str], size: int | None) -> "Term[X, Y]":
+    def batch(self, to_map: frozenset[str], size: int) -> "Term[X, Y]":
         return Batch(self, to_map, size)
 
-    def learn(self, opt: Optimizer) -> "Term[X, Y]":
-        return Learn(opt, self)
+    def learn(self, opt: Optimizer, stored: frozenset[str]) -> "Term[X, Y]":
+        return Learn(opt, self, stored)
 
-    def rtrl(self, targets: frozenset[str], influence: str) -> "Term[X, Y]":
-        return Rtrl(self, targets, influence)
+    def rtrl(self, targets: frozenset[str], states: frozenset[str], influence: str) -> "Term[X, Y]":
+        return Rtrl(self, targets, states, influence)
 
-    def uoro(self, targets: frozenset[str], distribution: SAMPLER, aux: str, prng: str) -> "Term[X, Y]":
-        return Uoro(self, targets, distribution, aux, prng)
+    def uoro(
+        self,
+        targets: frozenset[str],
+        states: frozenset[str],
+        distribution: SAMPLER,
+        aux: str,
+        prng: str,
+    ) -> "Term[X, Y]":
+        return Uoro(self, targets, states, distribution, aux, prng)
 
-    def rflo(self, targets: frozenset[str], influence: str, decay: str) -> "Term[X, Y]":
-        return Rflo(self, targets, influence, decay)
+    def rflo(self, targets: frozenset[str], states: frozenset[str], influence: str, decay: str) -> "Term[X, Y]":
+        return Rflo(self, targets, states, influence, decay)
 
 
 @dataclass(frozen=True)
 class Cell[X, Y](Term[X, Y]):
     step: Callable[[Par, St, X], Writer[Log, tuple[St, Y]]]
-    init: Callable[[Callable[[str], PRNG]], Env]
+    init: Callable[[Callable[[str], PRNG]], Par]
+    start: Callable[[Par, Callable[[str], PRNG]], St]
 
 
 @dataclass(frozen=True)
@@ -86,26 +94,29 @@ class Scan[X, Y](Term[X, Y]):
     cell: Term[X, Y]
     to_reset: frozenset[str]
     to_scan: frozenset[str]
-    length: int | None
+    length: int
+    prng: str | None
 
 
 @dataclass(frozen=True)
 class Batch[X, Y](Term[X, Y]):
     cell: Term[X, Y]
     to_map: frozenset[str]
-    size: int | None
+    size: int
 
 
 @dataclass(frozen=True)
 class Learn[X, Y](Term[X, Y]):
     opt: Optimizer
     body: Term[X, Y]
+    stored: frozenset[str]
 
 
 @dataclass(frozen=True)
 class Rtrl[X, Y](Term[X, Y]):
     cell: Term[X, Y]
     targets: frozenset[str]
+    states: frozenset[str]
     influence: str
 
 
@@ -113,6 +124,7 @@ class Rtrl[X, Y](Term[X, Y]):
 class Uoro[X, Y](Term[X, Y]):
     cell: Term[X, Y]
     targets: frozenset[str]
+    states: frozenset[str]
     distribution: SAMPLER
     aux: str
     prng: str
@@ -122,5 +134,6 @@ class Uoro[X, Y](Term[X, Y]):
 class Rflo[X, Y](Term[X, Y]):
     cell: Term[X, Y]
     targets: frozenset[str]
+    states: frozenset[str]
     influence: str
     decay: str

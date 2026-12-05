@@ -1,12 +1,13 @@
 from typing import overload
 from plum import dispatch
 
-from ..algorithms.learning import rflo, rtrl, uoro
 from ..category.lib_types import Proxy
 from ..category.mealy import Mealy, lift
 from ..components.env import Env
 from ..components.term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
+from .init import start
 from .jax import batch, learn, mealy_autodiff, scan
+from .learning import rflo, rtrl, uoro
 from .record import recordwise, rename
 
 
@@ -44,7 +45,7 @@ def build[X, Y](t: Reparam[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 
 @overload
 def build[X, Y](t: Scan[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return scan(build(t.cell), t.to_reset, t.to_scan, t.length)
+    return scan(build(t.cell), lambda p, key: start(t.cell, p, key), t.to_reset, t.to_scan, t.length, t.prng)
 
 
 @overload
@@ -59,17 +60,17 @@ def build[X, Y](t: Learn[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 
 @overload
 def build[X, Y](t: Rtrl[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return rtrl(build(t.cell), t.targets, t.influence)
+    return rtrl(build(t.cell), t.targets, t.states, t.influence)
 
 
 @overload
 def build[X, Y](t: Uoro[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return uoro(build(t.cell), t.targets, t.distribution, t.aux, t.prng)
+    return uoro(build(t.cell), t.targets, t.states, t.distribution, t.aux, t.prng)
 
 
 @overload
 def build[X, Y](t: Rflo[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return rflo(build(t.cell), t.targets, t.influence, t.decay)
+    return rflo(build(t.cell), t.targets, t.states, t.influence, t.decay)
 
 
 @overload

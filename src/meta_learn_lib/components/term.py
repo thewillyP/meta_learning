@@ -4,10 +4,10 @@ from typing import Callable
 from ..category.lens import Lens
 from ..category.lib_types import Monoid
 from ..category.writer import Writer
-from ..lib_types import PRNG
 from ..utility.distributions import SAMPLER
 from .env import Env, Log, Par, St
 from .optimizer import Optimizer
+from .origin import Origin
 
 
 class Term[X, Y]:
@@ -31,8 +31,8 @@ class Term[X, Y]:
     def batch(self, to_map: frozenset[str], size: int) -> "Term[X, Y]":
         return Batch(self, to_map, size)
 
-    def learn(self, opt: Optimizer, stored: frozenset[str]) -> "Term[X, Y]":
-        return Learn(opt, self, stored)
+    def learn(self, opt: Optimizer) -> "Term[X, Y]":
+        return Learn(opt, self)
 
     def rtrl(self, targets: frozenset[str], states: frozenset[str], influence: str) -> "Term[X, Y]":
         return Rtrl(self, targets, states, influence)
@@ -54,8 +54,7 @@ class Term[X, Y]:
 @dataclass(frozen=True)
 class Cell[X, Y](Term[X, Y]):
     step: Callable[[Par, St, X], Writer[Log, tuple[St, Y]]]
-    init: Callable[[Callable[[str], PRNG]], Par]
-    start: Callable[[Par, Callable[[str], PRNG]], St]
+    origin: Origin
 
 
 @dataclass(frozen=True)
@@ -109,7 +108,6 @@ class Batch[X, Y](Term[X, Y]):
 class Learn[X, Y](Term[X, Y]):
     opt: Optimizer
     body: Term[X, Y]
-    stored: frozenset[str]
 
 
 @dataclass(frozen=True)

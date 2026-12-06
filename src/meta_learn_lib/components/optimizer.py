@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 from typing import Callable
 
+from ..backend.record import join, split
 from ..category.paralens import ParaLens
 from ..lib_types import PRNG
-from .env import HP, Log, Par, St
+from .env import HP, Log, Par
+from .origin import Origin, both
 
 
 @dataclass(frozen=True)
@@ -11,5 +13,23 @@ class Optimizer:
     reparam: ParaLens[Log, HP, HP, Par, Par, Par, Par]
     targets: frozenset[str]
     state: frozenset[str]
-    init: Callable[[Callable[[str], PRNG]], HP]
-    start: Callable[[HP, Par], St]
+    origin: Origin
+    targets_origin: Callable[[Callable[[Callable[[str], PRNG]], Par]], Origin]
+
+    def tensor(self, other: "Optimizer") -> "Optimizer":
+        if clash := self.targets & other.targets:
+            raise ValueError(f"in two optimizers: {sorted(clash)}")
+
+        def targets_origin(init_body: Callable[[Callable[[str], PRNG]], Par]) -> Origin:
+            return both(self.targets_origin(init_body), other.targets_origin(init_body))
+
+        monoid = self.reparam.monoid
+        side_by_side = self.reparam @ other.reparam
+        reparam = side_by_side.pre(split(self.state, monoid)).post(join(self.targets, monoid))
+        return Optimizer(
+            reparam=reparam,
+            targets=self.targets | other.targets,
+            state=self.state | other.state,
+            origin=both(self.origin, other.origin),
+            targets_origin=targets_origin,
+        )

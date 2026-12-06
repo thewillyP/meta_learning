@@ -12,8 +12,10 @@ from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
 from ..components.env import HP, Env, Log, Par, St
 from ..components.optimizer import Optimizer
+from ..components.origin import Origin
 from ..lib_types import PRNG, SCALAR
 from .initializers import Init, initializer
+from .starters import Start, starter
 
 
 def exponentiated[T](theta: T, updates: optax.Updates) -> T:
@@ -51,11 +53,15 @@ def exponentiated_gradient(
 def optimizer(
     make: Callable[[HP], optax.GradientTransformation],
     apply: Callable[[Par, optax.Updates], Par],
-    targets: frozenset[str],
+    trained: tuple[frozenset[str], Start],
     optstate: str,
     monoid: Monoid[HP, HP],
     hyperparameters: Callable[[Callable[[str], PRNG]], HP],
 ) -> Optimizer:
+    targets, start_kind = trained
+    only_targets = restrict_keys(targets)
+    only_memory = restrict_keys(frozenset({optstate}))
+
     def theta(z: Par) -> Par:
         return Env.optstates.over(z, lambda o: o.discard(optstate))
 
@@ -67,15 +73,19 @@ def optimizer(
             Env.optstates[optstate].set(eqx.combine(apply(params, updates), static), optstate_next),
         )
 
-    def start(h: HP, trained: Par) -> St:
-        return restrict_keys(frozenset({optstate}))(init_optimizer(make, h, trained, optstate))
+    def start_memory(p: Par, key: Callable[[str], PRNG]) -> St:
+        weights = only_targets(p)
+        return only_memory(init_optimizer(make, p, weights, optstate))
+
+    def targets_origin(init_body: Callable[[Callable[[str], PRNG]], Par]) -> Origin:
+        return starter(start_kind, lambda key: only_targets(init_body(key)), only_targets)
 
     return Optimizer(
         reparam=optimizer_reparam(lambda h, z: theta(z), update, monoid),
         targets=targets,
         state=targets | {optstate},
-        init=hyperparameters,
-        start=start,
+        origin=Origin(hyperparameters, start_memory),
+        targets_origin=targets_origin,
     )
 
 
@@ -89,13 +99,13 @@ def first_order(opt: Optimizer) -> Optimizer:
         ParaLens(opt.reparam.arrow >> detach(Proxy[Par]()), opt.reparam.monoid),
         opt.targets,
         opt.state,
-        opt.init,
-        opt.start,
+        opt.origin,
+        opt.targets_origin,
     )
 
 
 def sgd(
-    targets: frozenset[str],
+    trained: tuple[frozenset[str], Start],
     learning_rate: tuple[str, Init],
     weight_decay: tuple[str, Init],
     momentum: tuple[str, Init],
@@ -117,11 +127,11 @@ def sgd(
             )
         )
 
-    return optimizer(make, additive, targets, optstate, recordwise(), hyperparameters)
+    return optimizer(make, additive, trained, optstate, recordwise(), hyperparameters)
 
 
 def sgd_normalized(
-    targets: frozenset[str],
+    trained: tuple[frozenset[str], Start],
     learning_rate: tuple[str, Init],
     weight_decay: tuple[str, Init],
     momentum: tuple[str, Init],
@@ -147,11 +157,11 @@ def sgd_normalized(
             )
         )
 
-    return optimizer(make, additive, targets, optstate, recordwise(), hyperparameters)
+    return optimizer(make, additive, trained, optstate, recordwise(), hyperparameters)
 
 
 def adam(
-    targets: frozenset[str],
+    trained: tuple[frozenset[str], Start],
     learning_rate: tuple[str, Init],
     weight_decay: tuple[str, Init],
     momentum: tuple[str, Init],
@@ -178,8 +188,8 @@ def adam(
             )
         )
 
-    return optimizer(make, additive, targets, optstate, recordwise(), hyperparameters)
+    return optimizer(make, additive, trained, optstate, recordwise(), hyperparameters)
 
 
-def frozen(targets: frozenset[str], optstate: str) -> Optimizer:
-    return optimizer(lambda h: optax.set_to_zero(), additive, targets, optstate, recordwise(), lambda key: Env())
+def frozen(trained: tuple[frozenset[str], Start], optstate: str) -> Optimizer:
+    return optimizer(lambda h: optax.set_to_zero(), additive, trained, optstate, recordwise(), lambda key: Env())

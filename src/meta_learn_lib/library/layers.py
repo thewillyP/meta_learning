@@ -3,17 +3,17 @@ import equinox as eqx
 import jax
 from pyrsistent import pmap
 
-from ..backend.record import restrict_keys
 from ..category.lib_types import Proxy
 from ..category.writer import Writer, pure
-from ..components.env import Env, Log, Par, St
-from ..components.origin import both
-from ..components.term import Cell, Term
+from ..choices.activations import Activation, activation
+from ..choices.initializers import Init, LecunNormal, Orthogonal, Zeros, initializer
+from ..choices.norms import Norm, normalizer
+from ..choices.starters import Start, no_state, starter
+from ..environment.env import Env, Log, Par, St
+from ..environment.origin import both
+from ..environment.record import restrict_keys
+from ..language.term import Cell, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
-from .activations import Activation, activation
-from .initializers import Init, LecunNormal, Orthogonal, Zeros, initializer
-from .norms import Norm, normalizer
-from .starters import Start, no_state, starter
 
 
 def source(name: str) -> Cell[tuple[()], jax.Array]:

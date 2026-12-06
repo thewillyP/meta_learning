@@ -3,8 +3,8 @@ from typing import overload
 import jax
 from plum import dispatch
 
-from ..backend.jax import R
-from ..components.term import Lift
+from ..backend.autodiff import R
+from ..language.term import Lift
 
 
 @dataclass(frozen=True)

@@ -1,11 +1,15 @@
 from dataclasses import dataclass
 from typing import Callable
+from donotation import do
 
-from ..backend.record import join, split
+from ..category.lens import Lens
+from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
+from ..category.writer import Writer, pure
+from ..environment.env import HP, Log, Par
+from ..environment.origin import Origin, both
+from ..environment.record import join, split
 from ..lib_types import PRNG
-from .env import HP, Log, Par
-from .origin import Origin, both
 
 
 @dataclass(frozen=True)
@@ -33,3 +37,21 @@ class Optimizer:
             origin=both(self.origin, other.origin),
             targets_origin=targets_origin,
         )
+
+
+def optimizer_reparam(
+    get: Callable[[HP, Par], Par],
+    update: Callable[[HP, Par, Par], Writer[Log, Par]],
+    monoid: Monoid[HP, HP],
+) -> ParaLens[Log, HP, HP, Par, Par, Par, Par]:
+    def run(hz: tuple[HP, Par]) -> Writer[Log, tuple[Par, Callable[[Par], Writer[Log, tuple[HP, Par]]]]]:
+        h, z = hz
+
+        @do()
+        def backward(dp: Par):
+            z_next = yield from update(h, z, dp)
+            return pure(Proxy[Log](), (monoid.mempty(h), z_next))
+
+        return pure(Proxy[Log](), (get(h, z), backward))
+
+    return ParaLens(Lens(run), monoid)

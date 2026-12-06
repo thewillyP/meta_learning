@@ -1,15 +1,16 @@
 from typing import overload
 from plum import dispatch
 
+from ..backend.autodiff import mealy_autodiff
+from ..backend.combinators import batch, learn, scan
+from ..backend.learning import rflo, rtrl, uoro
 from ..category.lib_types import Proxy
 from ..category.mealy import Mealy, lift
-from ..components.env import Env
-from ..components.term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
+from ..environment.env import Env
+from ..environment.record import recordwise, rename
 from ..utility.util import by_name
 from .init import start
-from .jax import batch, learn, mealy_autodiff, scan
-from .learning import rflo, rtrl, uoro
-from .record import recordwise, rename
+from .term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
 
 
 @overload

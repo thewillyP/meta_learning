@@ -12,10 +12,10 @@ from pyrsistent.typing import PMap
 from ..category.lens import Lens, wiring
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
-from ..components.env import Env, Log, Par
 from ..lib_types import PRNG
 from ..utility.distributions import SAMPLER
 from ..utility.util import add_cotangents
+from .env import Env, Log, Par
 
 
 def mapwise[V](f: Callable[[PMap[str, V]], PMap[str, V]]) -> Callable[[Env], Env]:

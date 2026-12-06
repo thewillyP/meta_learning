@@ -11,11 +11,11 @@ from ..category.lib_types import Proxy
 from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
 from ..category.writer import pure
-from ..components.env import Env, Log, Par, St
+from ..environment.env import Env, Log, Par, St
+from ..environment.record import restrict_keys, without_keys
 from ..lib_types import JACOBIAN, PRNG
 from ..utility.distributions import SAMPLER
 from ..utility.util import zero_cotangent_like
-from .record import restrict_keys, without_keys
 
 
 def immediate_influence(

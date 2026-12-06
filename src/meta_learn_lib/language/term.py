@@ -1,13 +1,13 @@
 from dataclasses import dataclass
 from typing import Callable
 
+from ..backend.optimizer import Optimizer
 from ..category.lens import Lens
 from ..category.lib_types import Monoid
 from ..category.writer import Writer
+from ..environment.env import Env, Log, Par, St
+from ..environment.origin import Origin
 from ..utility.distributions import SAMPLER
-from .env import Env, Log, Par, St
-from .optimizer import Optimizer
-from .origin import Origin
 
 
 class Term[X, Y]:

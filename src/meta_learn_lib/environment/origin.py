@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from ..backend.record import keep_left
 from ..lib_types import PRNG
 from .env import Par, St
+from .record import keep_left
 
 
 @dataclass(frozen=True)

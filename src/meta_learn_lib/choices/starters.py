@@ -2,9 +2,9 @@ from dataclasses import dataclass
 from typing import Callable, overload
 from plum import dispatch
 
-from ..backend.record import add_noise
-from ..components.env import Env
-from ..components.origin import Origin
+from ..environment.env import Env
+from ..environment.origin import Origin
+from ..environment.record import add_noise
 from ..lib_types import PRNG
 from .initializers import Init, initializer
 

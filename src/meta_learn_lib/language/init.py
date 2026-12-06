@@ -6,11 +6,11 @@ import jax.numpy as jnp
 from plum import dispatch
 from pyrsistent import pmap
 
-from ..components.env import Env, Par, St
-from ..components.term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
+from ..environment.env import Env, Par, St
+from ..environment.record import keep_left, relabel, restrict_keys, swap_name, without_keys
 from ..lib_types import JACOBIAN, PRNG
 from ..utility.util import Vector, by_name, to_vector
-from .record import keep_left, relabel, restrict_keys, swap_name, without_keys
+from .term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
 
 
 def outer_key[X, Y](t: Rename[X, Y], key: Callable[[str], PRNG]) -> Callable[[str], PRNG]:
@@ -51,11 +51,6 @@ def init[X, Y](t: Reparam[X, Y], key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def init[X, Y](t: Scan[X, Y], key: Callable[[str], PRNG]) -> Env:
-    return init(t.cell, key)
-
-
-@overload
 def init[X, Y](t: Batch[X, Y], key: Callable[[str], PRNG]) -> Env:
     only_mapped = restrict_keys(t.to_map)
     without_mapped = without_keys(t.to_map)
@@ -85,17 +80,7 @@ def init[X, Y](t: Learn[X, Y], key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def init[X, Y](t: Rtrl[X, Y], key: Callable[[str], PRNG]) -> Env:
-    return init(t.cell, key)
-
-
-@overload
-def init[X, Y](t: Uoro[X, Y], key: Callable[[str], PRNG]) -> Env:
-    return init(t.cell, key)
-
-
-@overload
-def init[X, Y](t: Rflo[X, Y], key: Callable[[str], PRNG]) -> Env:
+def init[X, Y](t: Scan[X, Y] | Rtrl[X, Y] | Uoro[X, Y] | Rflo[X, Y], key: Callable[[str], PRNG]) -> Env:
     return init(t.cell, key)
 
 
@@ -209,7 +194,7 @@ def start[X, Y](t: Learn[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def start[X, Y](t: Rtrl[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
+def start[X, Y](t: Rtrl[X, Y] | Rflo[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
     s = start(t.cell, p, key)
     theta = to_vector(restrict_keys(t.targets)(p))
     tracked = to_vector(restrict_keys(t.states)(s)).vector
@@ -227,11 +212,6 @@ def start[X, Y](t: Uoro[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
     nu = t.distribution(PRNG(noise_key), state.shape)
     (projected,) = backward(nu)
     return keep_left(s, Env(uoros=pmap({t.aux: (nu, projected)}), prngs=pmap({t.prng: PRNG(next_key)})))
-
-
-@overload
-def start[X, Y](t: Rflo[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
-    return start(Rtrl(t.cell, t.targets, t.states, t.influence), p, key)
 
 
 @overload

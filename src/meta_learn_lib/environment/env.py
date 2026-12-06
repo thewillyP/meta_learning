@@ -4,8 +4,8 @@ import optax
 from pyrsistent import pmap
 from pyrsistent.typing import PMap
 
-from ..backend.pytree import Field, Record, register_record
 from ..lib_types import ACTIVATION, BIAS, DATA, JACOBIAN, PRNG, SCALAR
+from ..utility.pytree import Field, Record, register_record
 
 type UORO_AUX = tuple[jax.Array, jax.Array]
 

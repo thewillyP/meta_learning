@@ -5,17 +5,17 @@ import jax.numpy as jnp
 import optax
 from pyrsistent import pmap
 
-from ..backend.jax import detach, optimizer_reparam
-from ..backend.record import recordwise, restrict_keys
+from ..backend.autodiff import detach
+from ..backend.optimizer import Optimizer, optimizer_reparam
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
-from ..components.env import HP, Env, Log, Par, St
-from ..components.optimizer import Optimizer
-from ..components.origin import Origin
+from ..choices.initializers import Init, initializer
+from ..choices.starters import Start, starter
+from ..environment.env import HP, Env, Log, Par, St
+from ..environment.origin import Origin
+from ..environment.record import recordwise, restrict_keys
 from ..lib_types import PRNG, SCALAR
-from .initializers import Init, initializer
-from .starters import Start, starter
 
 
 def exponentiated[T](theta: T, updates: optax.Updates) -> T:

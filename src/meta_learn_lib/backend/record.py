@@ -1,6 +1,10 @@
 from functools import reduce
-from typing import Callable
+from typing import Callable, Sequence
+import equinox as eqx
 import jax
+from jax.typing import DTypeLike
+from jaxtyping import PyTree
+import optax
 import pyrsistent
 from pyrsistent import PVector, pmap
 from pyrsistent.typing import PMap
@@ -9,6 +13,8 @@ from ..category.lens import Lens, wiring
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
 from ..components.env import Env, Log, Par
+from ..lib_types import PRNG
+from ..utility.distributions import SAMPLER
 from ..utility.util import add_cotangents
 
 
@@ -39,6 +45,20 @@ def without_keys(names: frozenset[str]) -> Callable[[Env], Env]:
 
 def keep_left(left: Env, right: Env) -> Env:
     return recordwise().mappend(left, without_keys(names(left))(right))
+
+
+def add_noise(state: Env, sampler: SAMPLER, key: Callable[[str], PRNG]) -> Env:
+    def sample(leaf_key: jax.Array, shape: Sequence[int], dtype: DTypeLike) -> jax.Array:
+        return sampler(PRNG(leaf_key), tuple(shape))
+
+    def random_like(values: PMap[str, PyTree]) -> PMap[str, PyTree]:
+        return pmap(
+            {name: optax.tree_utils.tree_random_like(key(name), value, sample) for name, value in values.items()}
+        )
+
+    float_state = eqx.filter(state, eqx.is_inexact_array)
+    noise_state = mapwise(random_like)(float_state)
+    return recordwise().mappend(state, noise_state)
 
 
 def split(names: frozenset[str], monoid: Monoid[Env, Env]) -> Lens[Env, Env, Env, tuple[Env, Env], tuple[Env, Env]]:

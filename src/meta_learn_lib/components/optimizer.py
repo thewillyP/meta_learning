@@ -17,7 +17,7 @@ class Optimizer:
     targets_origin: Callable[[Callable[[Callable[[str], PRNG]], Par]], Origin]
 
     def tensor(self, other: "Optimizer") -> "Optimizer":
-        if clash := self.targets & other.targets:
+        if clash := self.state & other.state:
             raise ValueError(f"in two optimizers: {sorted(clash)}")
 
         def targets_origin(init_body: Callable[[Callable[[str], PRNG]], Par]) -> Origin:

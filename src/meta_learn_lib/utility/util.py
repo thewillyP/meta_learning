@@ -1,7 +1,6 @@
 from typing import Callable
 
 import equinox as eqx
-import hashlib
 import jax
 import jax.flatten_util
 import jax.numpy as jnp
@@ -51,11 +50,6 @@ def to_vector[T](tree: T) -> Vector[T]:
     if vector.size == 0:
         vector = vector.astype(jnp.result_type(float))
     return Vector(vector=vector, to_param=lambda a: recombine(to_param(a)))
-
-
-def fold_in(seed: int, *tags: int) -> int:
-    words = b"".join(word.to_bytes(8, "little", signed=True) for word in (seed, *tags))
-    return int.from_bytes(hashlib.blake2b(words, digest_size=4).digest(), "little")
 
 
 def by_name(key: PRNG) -> Callable[[str], PRNG]:

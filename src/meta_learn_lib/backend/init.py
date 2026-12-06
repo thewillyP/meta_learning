@@ -129,11 +129,6 @@ def start_state[X, Y](
 
 
 @overload
-def start[X, Y](t: Term[X, Y], p: Env, key: PRNG) -> Env:
-    return start(t, p, by_name(key))
-
-
-@overload
 def start[X, Y](t: Cell[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
     return t.origin.start(p, key)
 
@@ -245,11 +240,11 @@ def start[X, Y](t: Term[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
 
 
 @dispatch
-def start[X, Y](t: Term[X, Y], p: Env, key: PRNG | Callable[[str], PRNG]) -> Env:
+def start[X, Y](t: Term[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
     raise NotImplementedError
 
 
 def init_and_start[X, Y](t: Term[X, Y], key: PRNG) -> tuple[Par, St]:
     init_key, start_key = jax.random.split(key)
     p = init(t, by_name(PRNG(init_key)))
-    return p, start(t, p, PRNG(start_key))
+    return p, start(t, p, by_name(PRNG(start_key)))

@@ -1,14 +1,8 @@
 from dataclasses import dataclass
-from typing import Callable, Sequence, overload
-import equinox as eqx
-import jax
-from jax.typing import DTypeLike
-import optax
+from typing import Callable, overload
 from plum import dispatch
-from pyrsistent import pmap
-from pyrsistent.typing import PMap
 
-from ..backend.record import mapwise
+from ..backend.record import add_noise
 from ..components.env import Env
 from ..components.origin import Origin
 from ..lib_types import PRNG
@@ -34,21 +28,6 @@ class Centered(Start):
 
 def no_state(init: Callable[[Callable[[str], PRNG]], Env]) -> Origin:
     return Origin(init, lambda p, key: Env())
-
-
-def add_noise(state: Env, noise: Init, key: Callable[[str], PRNG]) -> Env:
-    def sample(leaf_key: jax.Array, shape: Sequence[int], dtype: DTypeLike) -> jax.Array:
-        return initializer(noise)(PRNG(leaf_key), tuple(shape))
-
-    def noisy[V](name: str, value: V) -> V:
-        arrays, rest = eqx.partition(value, eqx.is_inexact_array)
-        noise_arrays = optax.tree_utils.tree_random_like(key(name), arrays, sample)
-        return eqx.combine(optax.tree_utils.tree_add(arrays, noise_arrays), rest)
-
-    def noisy_values[V](values: PMap[str, V]) -> PMap[str, V]:
-        return pmap({name: noisy(name, value) for name, value in values.items()})
-
-    return mapwise(noisy_values)(state)
 
 
 @overload
@@ -79,7 +58,7 @@ def starter(
 ) -> Origin:
     def start(p: Env, key: Callable[[str], PRNG]) -> Env:
         center_state = copy_state(p)
-        return add_noise(center_state, t.noise, key)
+        return add_noise(center_state, initializer(t.noise), key)
 
     return Origin(init_state, start)
 

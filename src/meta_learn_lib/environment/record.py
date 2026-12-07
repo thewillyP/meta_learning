@@ -46,6 +46,13 @@ def without_keys(names: frozenset[str]) -> Callable[[Env], Env]:
     return mapwise(lambda m: pmap({k: v for k, v in m.items() if k not in names}))
 
 
+def over_keys[V](names: frozenset[str], f: Callable[[V], V]) -> Callable[[Env], Env]:
+    def chosen(m: PMap[str, V]) -> PMap[str, V]:
+        return pmap({k: f(v) if k in names else v for k, v in m.items()})
+
+    return mapwise(chosen)
+
+
 def keep_left(left: Env, right: Env) -> Env:
     return recordwise().mappend(left, without_keys(names(left))(right))
 

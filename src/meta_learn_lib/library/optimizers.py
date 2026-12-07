@@ -7,7 +7,7 @@ from donotation import do
 from pyrsistent import pmap
 
 from ..backend.autodiff import detach
-from ..category.lens import Lens
+from ..category.lens import Lens, wiring
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
@@ -16,7 +16,7 @@ from ..choices.starters import Start, starter
 from ..environment.env import HP, Env, Log, Par, St
 from ..environment.optimizer import Optimizer
 from ..environment.origin import Origin
-from ..environment.record import recordwise, restrict_keys
+from ..environment.record import over_keys, recordwise, restrict_keys
 from ..lib_types import PRNG, SCALAR
 
 
@@ -117,6 +117,23 @@ def init_optimizer(make: Callable[[HP], optax.GradientTransformation], h: HP, th
 def first_order(opt: Optimizer) -> Optimizer:
     return Optimizer(
         ParaLens(opt.reparam.arrow >> detach(Proxy[Par]()), opt.reparam.monoid),
+        opt.targets,
+        opt.state,
+        opt.origin,
+        opt.targets_origin,
+    )
+
+
+def projected(opt: Optimizer, low: float, high: float) -> Optimizer:
+    clip = over_keys(opt.targets, lambda entry: jax.tree.map(lambda a: jnp.clip(a, low, high), entry))
+
+    def backward(grads: tuple[HP, Par]) -> tuple[HP, Par]:
+        grad_hyperparameters, next_state = grads
+        return grad_hyperparameters, clip(next_state)
+
+    project = wiring(Proxy[Log](), lambda hyperparameters_and_state: hyperparameters_and_state, backward)
+    return Optimizer(
+        ParaLens(project >> opt.reparam.arrow, opt.reparam.monoid),
         opt.targets,
         opt.state,
         opt.origin,

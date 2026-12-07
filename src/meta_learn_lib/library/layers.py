@@ -1,6 +1,7 @@
 from typing import Callable
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 from pyrsistent import pmap
 
 from ..backend.autodiff import R
@@ -11,7 +12,7 @@ from ..choices.initializers import Init, LecunNormal, Orthogonal, Zeros, initial
 from ..choices.norms import Norm, normalizer
 from ..choices.starters import Start, no_state, starter
 from ..environment.env import Env, Log, Par, St
-from ..environment.origin import both
+from ..environment.origin import Origin, both
 from ..environment.record import restrict_keys
 from ..language.term import Cell, Lift, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
@@ -127,6 +128,19 @@ def max_pool2d(kernel_size: int, stride: int) -> Lift[jax.Array, jax.Array]:
 
 def avg_pool2d(kernel_size: int, stride: int) -> Lift[jax.Array, jax.Array]:
     return Lift(R(eqx.nn.AvgPool2d(kernel_size=kernel_size, stride=stride)))
+
+
+def gaussian_sample(prng: str) -> Cell[tuple[jax.Array, jax.Array], jax.Array]:
+    def step(p: Par, s: St, moments: tuple[jax.Array, jax.Array]) -> Writer[Log, tuple[St, jax.Array]]:
+        mu, log_var = moments
+        noise_key, next_key = jax.random.split(s.prngs[prng])
+        z = mu + jnp.exp(0.5 * log_var) * jax.random.normal(noise_key, mu.shape, mu.dtype)
+        return pure(Proxy[Log](), (Env.prngs[prng].set(s, PRNG(next_key)), z))
+
+    def start(p: Par, key: Callable[[str], PRNG]) -> St:
+        return Env(prngs=pmap({prng: key(prng)}))
+
+    return Cell(step, Origin(lambda key: Env(), start))
 
 
 def recurrent(

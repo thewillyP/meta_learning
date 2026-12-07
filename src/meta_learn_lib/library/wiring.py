@@ -31,6 +31,14 @@ def total() -> Lift[jax.Array, jax.Array]:
     return Lift(R(jnp.sum))
 
 
+def halves() -> Lift[jax.Array, tuple[jax.Array, jax.Array]]:
+    def split(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        n = x.shape[0] // 2
+        return x[:n], x[n:]
+
+    return Lift(R(split))
+
+
 def reshape(shape: tuple[int, ...]) -> Lift[jax.Array, jax.Array]:
     return Lift(R(lambda x: jnp.reshape(x, shape)))
 

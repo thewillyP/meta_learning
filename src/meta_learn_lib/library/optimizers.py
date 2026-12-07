@@ -12,6 +12,7 @@ from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
 from ..choices.initializers import Init, initializer
+from ..choices.momenta import Momentum, momentum_step
 from ..choices.starters import Start, starter
 from ..environment.env import HP, Env, Log, Par, St
 from ..environment.optimizer import Optimizer
@@ -226,6 +227,34 @@ def adam(
         )
 
     return optimizer(make, additive, trained, optstate, recordwise(), hyperparameters)
+
+
+def exponentiated_gradient_descent(
+    trained: tuple[frozenset[str], Start],
+    learning_rate: tuple[str, Init],
+    weight_decay: tuple[str, Init],
+    momentum: tuple[str, Init],
+    momentum_kind: Momentum,
+    optstate: str,
+) -> Optimizer:
+    (lr, kind_lr), (wd, kind_wd), (mom, kind_mom) = learning_rate, weight_decay, momentum
+    accumulate = momentum_step(momentum_kind)
+
+    def base(h: HP) -> optax.GradientTransformation:
+        return optax.chain(accumulate(h.scalars[mom]), optax.scale(-h.scalars[lr]))
+
+    def hyperparameters(key: Callable[[str], PRNG]) -> HP:
+        return Env(
+            scalars=pmap(
+                {
+                    lr: SCALAR(initializer(kind_lr)(key(lr), ())),
+                    wd: SCALAR(initializer(kind_wd)(key(wd), ())),
+                    mom: SCALAR(initializer(kind_mom)(key(mom), ())),
+                }
+            )
+        )
+
+    return optimizer(exponentiated_gradient(base, wd), exponentiated, trained, optstate, recordwise(), hyperparameters)
 
 
 def frozen(trained: tuple[frozenset[str], Start], optstate: str) -> Optimizer:

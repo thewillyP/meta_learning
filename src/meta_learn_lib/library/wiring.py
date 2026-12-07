@@ -1,9 +1,14 @@
 import jax
 import jax.numpy as jnp
 
+from ..backend import autodiff
 from ..backend.autodiff import R, logged
 from ..category.lib_types import Proxy
 from ..language.term import Lift
+
+
+def copy[X]() -> Lift[X, tuple[X, X]]:
+    return Lift(autodiff.copy(Proxy[tuple[X, X]]()))
 
 
 def add() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:

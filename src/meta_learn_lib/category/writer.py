@@ -26,6 +26,10 @@ def tell[E](e: E) -> Writer[E, None]:
     return Writer(None, pvector([e]))
 
 
+def censor[E, A](f: Callable[[PVector[E]], PVector[E]], w: Writer[E, A]) -> Writer[E, A]:
+    return Writer(w.value, f(w.log))
+
+
 def sequence[E, A](ws: PList[Writer[E, A]]) -> Writer[E, PList[A]]:
     def step(rest: Writer[E, PList[A]], w: Writer[E, A]) -> Writer[E, PList[A]]:
         return w.flat_map(lambda a: rest.flat_map(lambda xs: pure(Proxy[E](), xs.cons(a))))

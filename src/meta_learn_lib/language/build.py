@@ -36,7 +36,7 @@ def build[X, Y, U, V](
 
 @overload
 def build[X, Y](t: Rename[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return Mealy(rename(build(t.cell).step, t.transpositions))
+    return rename(build(t.cell), t.transpositions)
 
 
 @overload

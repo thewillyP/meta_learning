@@ -6,16 +6,19 @@ from jax.typing import DTypeLike
 from jaxtyping import PyTree
 import optax
 import pyrsistent
-from pyrsistent import PVector, pmap
+from donotation import do
+from pyrsistent import PVector, pmap, pvector
 from pyrsistent.typing import PMap
 
 from ..category.lens import Lens, wiring
 from ..category.lib_types import Monoid, Proxy
+from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
+from ..category.writer import censor, pure
 from ..lib_types import PRNG
 from ..utility.distributions import SAMPLER
 from ..utility.util import add_cotangents
-from .env import Env, Log, Par
+from .env import Env, Log, Par, St
 
 
 def mapwise[V](f: Callable[[PMap[str, V]], PMap[str, V]]) -> Callable[[Env], Env]:
@@ -95,11 +98,35 @@ def relabel(order: tuple[tuple[str, str], ...]) -> Callable[[Env], Env]:
     return mapwise(lambda m: reduce(transpose, order, m))
 
 
-def rename[X, DX, Y, DY](
-    para: ParaLens[Log, Par, Par, X, DX, Y, DY],
+def relabel_log[X, DX, Y, DY](
+    lens: Lens[Log, X, DX, Y, DY],
     transpositions: tuple[tuple[str, str], ...],
-) -> ParaLens[Log, Par, Par, X, DX, Y, DY]:
-    return para.reparam(wiring(Proxy[Env](), relabel(transpositions), relabel(transpositions[::-1])), para.monoid)
+) -> Lens[Log, X, DX, Y, DY]:
+    relabel_entry = relabel(transpositions)
+
+    def relabel_entries(log: PVector[Log]) -> PVector[Log]:
+        return pvector(map(relabel_entry, log))
+
+    @do()
+    def run(x: X):
+        y, backward = yield from censor(relabel_entries, lens.run(x))
+        return pure(Proxy[Log](), (y, lambda dy: censor(relabel_entries, backward(dy))))
+
+    return Lens(run)
+
+
+def rename[X, DX, Y, DY](
+    cell: Mealy[Log, Par, Par, St, St, X, DX, Y, DY],
+    transpositions: tuple[tuple[str, str], ...],
+) -> Mealy[Log, Par, Par, St, St, X, DX, Y, DY]:
+    to_inner = wiring(Proxy[Env](), relabel(transpositions), relabel(transpositions[::-1]))
+    to_outer = wiring(Proxy[Env](), relabel(transpositions[::-1]), relabel(transpositions))
+    step = (
+        cell.step.reparam(to_inner, cell.step.monoid)
+        .pre(to_inner.first(Proxy[tuple[X, DX]]()))
+        .post(to_outer.first(Proxy[tuple[Y, DY]]()))
+    )
+    return Mealy(ParaLens(relabel_log(step.arrow, transpositions[::-1]), step.monoid))
 
 
 def fold(log: PVector[Env]) -> Env:

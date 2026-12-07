@@ -31,6 +31,10 @@ def total() -> Lift[jax.Array, jax.Array]:
     return Lift(R(jnp.sum))
 
 
+def reshape(shape: tuple[int, ...]) -> Lift[jax.Array, jax.Array]:
+    return Lift(R(lambda x: jnp.reshape(x, shape)))
+
+
 def log(name: str) -> Lift[jax.Array, jax.Array]:
     return Lift(logged(Proxy[jax.Array](), name, lambda x: x))
 

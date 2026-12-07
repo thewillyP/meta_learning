@@ -3,6 +3,7 @@ import equinox as eqx
 import jax
 from pyrsistent import pmap
 
+from ..backend.autodiff import R
 from ..category.lib_types import Proxy
 from ..category.writer import Writer, pure
 from ..choices.activations import Activation, activation
@@ -12,7 +13,7 @@ from ..choices.starters import Start, no_state, starter
 from ..environment.env import Env, Log, Par, St
 from ..environment.origin import both
 from ..environment.record import restrict_keys
-from ..language.term import Cell, Term
+from ..language.term import Cell, Lift, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
 from .wiring import fst
 
@@ -118,6 +119,14 @@ def conv_transpose2d(
         return Env(conv_transposes=pmap({weights: module}))
 
     return Cell(step, no_state(init))
+
+
+def max_pool2d(kernel_size: int, stride: int) -> Lift[jax.Array, jax.Array]:
+    return Lift(R(eqx.nn.MaxPool2d(kernel_size=kernel_size, stride=stride)))
+
+
+def avg_pool2d(kernel_size: int, stride: int) -> Lift[jax.Array, jax.Array]:
+    return Lift(R(eqx.nn.AvgPool2d(kernel_size=kernel_size, stride=stride)))
 
 
 def recurrent(

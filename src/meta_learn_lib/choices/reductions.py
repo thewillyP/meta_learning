@@ -17,6 +17,10 @@ class PerEntry(Reduction): ...
 class PerExample(Reduction): ...
 
 
+@dataclass(frozen=True)
+class Total(Reduction): ...
+
+
 @overload
 def counter(t: PerEntry) -> Callable[[jax.Array], jax.Array]:
     return lambda mask: jnp.sum(jnp.where(mask, 1.0, 0.0))
@@ -25,6 +29,11 @@ def counter(t: PerEntry) -> Callable[[jax.Array], jax.Array]:
 @overload
 def counter(t: PerExample) -> Callable[[jax.Array], jax.Array]:
     return lambda mask: jnp.where(jnp.any(mask), 1.0, 0.0)
+
+
+@overload
+def counter(t: Total) -> Callable[[jax.Array], jax.Array]:
+    return lambda mask: jnp.zeros(())
 
 
 @overload

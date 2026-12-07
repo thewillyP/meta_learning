@@ -33,11 +33,3 @@ def masked_mean() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:
         return jnp.sum(sums) / jnp.maximum(jnp.sum(counts), 1.0)
 
     return Lift(R(divide))
-
-
-def total() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:
-    def add(sums_and_counts: tuple[jax.Array, jax.Array]) -> jax.Array:
-        sums, _ = sums_and_counts
-        return jnp.sum(sums)
-
-    return Lift(R(add))

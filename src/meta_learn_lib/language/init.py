@@ -10,7 +10,7 @@ from ..environment.env import Env, Par, St
 from ..environment.record import keep_left, relabel, restrict_keys, swap_name, without_keys
 from ..lib_types import PRNG
 from ..utility.util import by_name
-from .term import Batch, Cell, Gradient, Learn, Lift, Rename, Reparam, Scan, Tensor, Term, Then
+from .term import Batch, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
 
 
 def outer_key[X, Y](t: Rename[X, Y], key: Callable[[str], PRNG]) -> Callable[[str], PRNG]:
@@ -80,7 +80,7 @@ def init[X, Y](t: Learn[X, Y], key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def init[X, Y](t: Scan[X, Y], key: Callable[[str], PRNG]) -> Env:
+def init[X, Y](t: Reset[X, Y] | Scan[X, Y], key: Callable[[str], PRNG]) -> Env:
     return init(t.cell, key)
 
 
@@ -135,14 +135,19 @@ def start[X, Y](t: Reparam[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
+def start[X, Y](t: Reset[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
+    inside_state = start(t.cell, p, key)
+    outside_state = without_keys(t.to_reset)(inside_state)
+    reset_key = Env(prngs=pmap({t.prng: key(t.prng)}))
+    return keep_left(outside_state, reset_key)
+
+
+@overload
 def start[X, Y](t: Scan[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
     scanned_params = restrict_keys(t.to_scan)(p)
     first_step_params = jax.tree.map(lambda a: a[0] if eqx.is_array(a) else a, scanned_params)
     first_params = keep_left(first_step_params, p)
-    inside_state = start(t.cell, first_params, key)
-    outside_state = without_keys(t.to_reset)(inside_state)
-    loop_key = Env(prngs=pmap({t.prng: key(t.prng)}))
-    return keep_left(outside_state, loop_key)
+    return start(t.cell, first_params, key)
 
 
 @overload

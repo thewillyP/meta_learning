@@ -2,6 +2,7 @@ from dataclasses import replace
 from typing import Callable
 import equinox as eqx
 import jax
+import jax.flatten_util
 import jax.numpy as jnp
 import optax
 from donotation import do
@@ -83,7 +84,10 @@ def optimizer(
 
     def update(h: HP, z: Par, dp: Par) -> Writer[Log, Par]:
         params, static = eqx.partition(theta(z), eqx.is_inexact_array)
-        updates, optstate_next = make(h).update(eqx.filter(dp, eqx.is_inexact_array), z.optstates[optstate], params)
+        flat_params, to_params = jax.flatten_util.ravel_pytree(params)
+        flat_gradient, _ = jax.flatten_util.ravel_pytree(eqx.filter(dp, eqx.is_inexact_array))
+        flat_updates, optstate_next = make(h).update(flat_gradient, z.optstates[optstate], flat_params)
+        updates = to_params(jnp.asarray(flat_updates))
         return pure(
             Proxy[Log](),
             Env.optstates[optstate].set(eqx.combine(apply(params, updates), static), optstate_next),
@@ -107,7 +111,8 @@ def optimizer(
 
 def init_optimizer(make: Callable[[HP], optax.GradientTransformation], h: HP, theta: Par, optstate: str) -> Par:
     params, _ = eqx.partition(theta, eqx.is_inexact_array)
-    return Env.optstates[optstate].set(theta, make(h).init(params))
+    flat_params, _ = jax.flatten_util.ravel_pytree(params)
+    return Env.optstates[optstate].set(theta, make(h).init(flat_params))
 
 
 def first_order(opt: Optimizer) -> Optimizer:

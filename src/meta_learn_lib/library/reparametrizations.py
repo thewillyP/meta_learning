@@ -4,8 +4,10 @@ import jax.numpy as jnp
 from pyrsistent import pmap
 
 from ..backend.autodiff import R
+from ..category import lens
+from ..category.lib_types import Proxy
 from ..choices.parametrizations import Parametrization, parametrization
-from ..environment.env import Env
+from ..environment.env import Env, Log, Par
 from ..environment.record import over_keys, recordwise
 from ..environment.reparametrization import Reparametrization
 
@@ -16,6 +18,14 @@ def elementwise(names: frozenset[str], kind: Parametrization) -> Reparametrizati
         R(over_keys(names, lambda entry: jax.tree.map(forward, entry))),
         recordwise(),
         over_keys(names, lambda entry: jax.tree.map(inverse, entry)),
+    )
+
+
+def broadcast(names: frozenset[str], shape: tuple[int, ...]) -> Reparametrization:
+    return Reparametrization(
+        lens.identity(Proxy[tuple[Log, Par, Par]]()),
+        recordwise(),
+        over_keys(names, lambda entry: jax.tree.map(lambda a: jnp.broadcast_to(a, shape) + 0.0, entry)),
     )
 
 

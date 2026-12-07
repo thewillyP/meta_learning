@@ -2,12 +2,12 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..category.lens import Lens
-from ..category.lib_types import Monoid
 from ..category.writer import Writer
-from ..environment.env import Env, Log, Par, St
+from ..environment.env import Log, Par, St
 from ..environment.learning_rule import LearningRule
 from ..environment.optimizer import Optimizer
 from ..environment.origin import Origin
+from ..environment.reparametrization import Reparametrization
 
 
 class Term[X, Y]:
@@ -20,10 +20,8 @@ class Term[X, Y]:
     def rename(self, transpositions: tuple[tuple[str, str], ...]) -> "Term[X, Y]":
         return Rename(self, transpositions)
 
-    def reparam(
-        self, lens: Lens[Log, Par, Par, Par, Par], monoid: Monoid[Par, Par], seed: Callable[[Env], Env]
-    ) -> "Term[X, Y]":
-        return Reparam(self, lens, monoid, seed)
+    def reparam(self, reparametrization: Reparametrization) -> "Term[X, Y]":
+        return Reparam(self, reparametrization)
 
     def reset(self, to_reset: frozenset[str], prng: str) -> "Term[X, Y]":
         return Reset(self, to_reset, prng)
@@ -73,9 +71,7 @@ class Rename[X, Y](Term[X, Y]):
 @dataclass(frozen=True)
 class Reparam[X, Y](Term[X, Y]):
     cell: Term[X, Y]
-    lens: Lens[Log, Par, Par, Par, Par]
-    monoid: Monoid[Par, Par]
-    seed: Callable[[Env], Env]
+    reparametrization: Reparametrization
 
 
 @dataclass(frozen=True)

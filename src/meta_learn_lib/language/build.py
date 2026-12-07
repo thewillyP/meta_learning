@@ -41,7 +41,7 @@ def build[X, Y](t: Rename[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 
 @overload
 def build[X, Y](t: Reparam[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return build(t.cell).reparam(t.lens, t.monoid)
+    return build(t.cell).reparam(t.reparametrization.lens, t.reparametrization.monoid)
 
 
 @overload

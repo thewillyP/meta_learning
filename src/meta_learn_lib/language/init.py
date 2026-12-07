@@ -47,7 +47,7 @@ def init[X, Y](t: Rename[X, Y], key: Callable[[str], PRNG]) -> Env:
 
 @overload
 def init[X, Y](t: Reparam[X, Y], key: Callable[[str], PRNG]) -> Env:
-    return t.seed(init(t.cell, key))
+    return t.reparametrization.seed(init(t.cell, key))
 
 
 @overload
@@ -131,7 +131,7 @@ def start[X, Y](t: Rename[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
 
 @overload
 def start[X, Y](t: Reparam[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
-    return start(t.cell, t.lens.get(p).value, key)
+    return start(t.cell, t.reparametrization.lens.get(p).value, key)
 
 
 @overload

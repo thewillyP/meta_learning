@@ -3,7 +3,7 @@ import jax.numpy as jnp
 
 from ..backend import autodiff
 from ..backend.autodiff import R, logged
-from ..category.lib_types import Proxy
+from ..category.lib_types import Proxy, Unit
 from ..language.term import Lift
 
 
@@ -29,3 +29,7 @@ def total() -> Lift[jax.Array, jax.Array]:
 
 def log(name: str) -> Lift[jax.Array, jax.Array]:
     return Lift(logged(Proxy[jax.Array](), name, lambda x: x))
+
+
+def seed() -> Lift[jax.Array, Unit]:
+    return Lift(autodiff.learning_rate())

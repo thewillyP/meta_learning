@@ -1,13 +1,13 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from ..backend.optimizer import Optimizer
 from ..category.lens import Lens
 from ..category.lib_types import Monoid
 from ..category.writer import Writer
 from ..environment.env import Env, Log, Par, St
+from ..environment.learning_rule import LearningRule
+from ..environment.optimizer import Optimizer
 from ..environment.origin import Origin
-from ..utility.distributions import SAMPLER
 
 
 class Term[X, Y]:
@@ -34,21 +34,8 @@ class Term[X, Y]:
     def learn(self, opt: Optimizer) -> "Term[X, Y]":
         return Learn(opt, self)
 
-    def rtrl(self, targets: frozenset[str], states: frozenset[str], influence: str) -> "Term[X, Y]":
-        return Rtrl(self, targets, states, influence)
-
-    def uoro(
-        self,
-        targets: frozenset[str],
-        states: frozenset[str],
-        distribution: SAMPLER,
-        aux: str,
-        prng: str,
-    ) -> "Term[X, Y]":
-        return Uoro(self, targets, states, distribution, aux, prng)
-
-    def rflo(self, targets: frozenset[str], states: frozenset[str], influence: str, decay: str) -> "Term[X, Y]":
-        return Rflo(self, targets, states, influence, decay)
+    def gradient(self, learning_rule: LearningRule[X, Y]) -> "Term[X, Y]":
+        return Gradient(learning_rule, self)
 
 
 @dataclass(frozen=True)
@@ -111,27 +98,6 @@ class Learn[X, Y](Term[X, Y]):
 
 
 @dataclass(frozen=True)
-class Rtrl[X, Y](Term[X, Y]):
+class Gradient[X, Y](Term[X, Y]):
+    learning_rule: LearningRule[X, Y]
     cell: Term[X, Y]
-    targets: frozenset[str]
-    states: frozenset[str]
-    influence: str
-
-
-@dataclass(frozen=True)
-class Uoro[X, Y](Term[X, Y]):
-    cell: Term[X, Y]
-    targets: frozenset[str]
-    states: frozenset[str]
-    distribution: SAMPLER
-    aux: str
-    prng: str
-
-
-@dataclass(frozen=True)
-class Rflo[X, Y](Term[X, Y]):
-    cell: Term[X, Y]
-    targets: frozenset[str]
-    states: frozenset[str]
-    influence: str
-    decay: str

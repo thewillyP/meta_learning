@@ -3,14 +3,13 @@ from plum import dispatch
 
 from ..backend.autodiff import mealy_autodiff
 from ..backend.combinators import batch, learn, scan
-from ..backend.learning import rflo, rtrl, uoro
 from ..category.lib_types import Proxy
 from ..category.mealy import Mealy, lift
 from ..environment.env import Env
 from ..environment.record import recordwise, rename
 from ..utility.util import by_name
 from .init import start
-from .term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
+from .term import Batch, Cell, Gradient, Learn, Lift, Rename, Reparam, Scan, Tensor, Term, Then
 
 
 @overload
@@ -61,18 +60,8 @@ def build[X, Y](t: Learn[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 
 
 @overload
-def build[X, Y](t: Rtrl[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return rtrl(build(t.cell), t.targets, t.states, t.influence)
-
-
-@overload
-def build[X, Y](t: Uoro[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return uoro(build(t.cell), t.targets, t.states, t.distribution, t.aux, t.prng)
-
-
-@overload
-def build[X, Y](t: Rflo[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return rflo(build(t.cell), t.targets, t.states, t.influence, t.decay)
+def build[X, Y](t: Gradient[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
+    return t.learning_rule.on_cell(build(t.cell))
 
 
 @overload

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Callable
 import equinox as eqx
 import jax
@@ -5,6 +6,7 @@ import jax.flatten_util
 import jax.numpy as jnp
 import optax
 from donotation import do
+from pyrsistent import pmap
 
 from ..category.lens import Lens
 from ..category.lib_types import Proxy
@@ -12,10 +14,12 @@ from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
 from ..category.writer import pure
 from ..environment.env import Env, Log, Par, St
-from ..environment.record import restrict_keys, without_keys
+from ..environment.learning_rule import LearningRule
+from ..environment.origin import Origin
+from ..environment.record import keep_left, restrict_keys, without_keys
 from ..lib_types import JACOBIAN, PRNG
 from ..utility.distributions import SAMPLER
-from ..utility.util import zero_cotangent_like
+from ..utility.util import Vector, to_vector, zero_cotangent_like
 
 
 def immediate_influence(
@@ -115,12 +119,26 @@ def rtrl_like[X, Y](
     return Mealy(ParaLens(Lens(run), cell.step.monoid))
 
 
-def rtrl[X, Y](
-    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
-    targets: frozenset[str],
+def start_state(
+    start_cell: Callable[[Par, Callable[[str], PRNG]], St],
     states: frozenset[str],
-    influence: str,
-) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+    theta: Vector[Par],
+    p: Par,
+    key: Callable[[str], PRNG],
+) -> Callable[[jax.Array], jax.Array]:
+    only_states = restrict_keys(states)
+
+    def run(vector: jax.Array) -> jax.Array:
+        trained_params = theta.to_param(vector)
+        whole_params = keep_left(trained_params, p)
+        state = start_cell(whole_params, key)
+        tracked_state = only_states(state)
+        return to_vector(tracked_state).vector
+
+    return run
+
+
+def rtrl[X, Y](targets: frozenset[str], states: frozenset[str], influence: str) -> LearningRule[X, Y]:
     def update_influence(
         params: Par,
         push: Callable[[jax.Array, jax.Array], jax.Array],
@@ -146,17 +164,30 @@ def rtrl[X, Y](
     ) -> jax.Array:
         return grad_tracked @ influence_state.influences[influence]
 
-    return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+
+    def gradient_memory_origin(start_cell: Callable[[Par, Callable[[str], PRNG]], St]) -> Origin:
+        def start(p: Par, key: Callable[[str], PRNG]) -> St:
+            s = start_cell(p, key)
+            theta = to_vector(restrict_keys(targets)(p))
+            tracked = to_vector(restrict_keys(states)(s)).vector
+            differentiate = jax.jacfwd if tracked.size > theta.vector.size else jax.jacrev
+            sensitivity = JACOBIAN(differentiate(start_state(start_cell, states, theta, p, key))(theta.vector))
+            return Env(influences=pmap({influence: sensitivity}))
+
+        return Origin(lambda key: Env(), start)
+
+    return LearningRule(on_cell, gradient_memory_origin)
 
 
 def uoro[X, Y](
-    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
     targets: frozenset[str],
     states: frozenset[str],
     distribution: SAMPLER,
     aux: str,
     prng: str,
-) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+) -> LearningRule[X, Y]:
     def update_influence(
         params: Par,
         push: Callable[[jax.Array, jax.Array], jax.Array],
@@ -187,16 +218,24 @@ def uoro[X, Y](
         A0, B0 = influence_state.uoros[aux]
         return (grad_tracked @ A0) * B0
 
-    return rtrl_like(cell, targets, states, frozenset({aux, prng}), update_influence, grad_through_influence)
+    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(cell, targets, states, frozenset({aux, prng}), update_influence, grad_through_influence)
+
+    def gradient_memory_origin(start_cell: Callable[[Par, Callable[[str], PRNG]], St]) -> Origin:
+        def start(p: Par, key: Callable[[str], PRNG]) -> St:
+            theta = to_vector(restrict_keys(targets)(p))
+            noise_key, next_key = jax.random.split(key(prng))
+            state, backward = jax.vjp(start_state(start_cell, states, theta, p, key), theta.vector)
+            nu = distribution(PRNG(noise_key), state.shape)
+            (projected,) = backward(nu)
+            return Env(uoros=pmap({aux: (nu, projected)}), prngs=pmap({prng: PRNG(next_key)}))
+
+        return Origin(lambda key: Env(), start)
+
+    return LearningRule(on_cell, gradient_memory_origin)
 
 
-def rflo[X, Y](
-    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
-    targets: frozenset[str],
-    states: frozenset[str],
-    influence: str,
-    decay: str,
-) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+def rflo[X, Y](targets: frozenset[str], states: frozenset[str], influence: str, decay: str) -> LearningRule[X, Y]:
     def update_influence(
         params: Par,
         push: Callable[[jax.Array, jax.Array], jax.Array],
@@ -221,4 +260,7 @@ def rflo[X, Y](
         grad_output, _ = jax.flatten_util.ravel_pytree(grad_y)
         return (1 - alpha) * ((grad_next_tracked + grad_output) @ influence_state.influences[influence])
 
-    return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+
+    return replace(rtrl(targets, states, influence), on_cell=on_cell)

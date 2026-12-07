@@ -8,9 +8,9 @@ from pyrsistent import pmap
 
 from ..environment.env import Env, Par, St
 from ..environment.record import keep_left, relabel, restrict_keys, swap_name, without_keys
-from ..lib_types import JACOBIAN, PRNG
-from ..utility.util import Vector, by_name, to_vector
-from .term import Batch, Cell, Learn, Lift, Rename, Reparam, Rflo, Rtrl, Scan, Tensor, Term, Then, Uoro
+from ..lib_types import PRNG
+from ..utility.util import by_name
+from .term import Batch, Cell, Gradient, Learn, Lift, Rename, Reparam, Scan, Tensor, Term, Then
 
 
 def outer_key[X, Y](t: Rename[X, Y], key: Callable[[str], PRNG]) -> Callable[[str], PRNG]:
@@ -80,8 +80,16 @@ def init[X, Y](t: Learn[X, Y], key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def init[X, Y](t: Scan[X, Y] | Rtrl[X, Y] | Uoro[X, Y] | Rflo[X, Y], key: Callable[[str], PRNG]) -> Env:
+def init[X, Y](t: Scan[X, Y], key: Callable[[str], PRNG]) -> Env:
     return init(t.cell, key)
+
+
+@overload
+def init[X, Y](t: Gradient[X, Y], key: Callable[[str], PRNG]) -> Env:
+    gradient_memory_origin = t.learning_rule.gradient_memory_origin(lambda p, cell_key: start(t.cell, p, cell_key))
+    cell_params = init(t.cell, key)
+    gradient_memory_params = gradient_memory_origin.init(key)
+    return keep_left(cell_params, gradient_memory_params)
 
 
 @overload
@@ -92,25 +100,6 @@ def init[X, Y](t: Term[X, Y], key: Callable[[str], PRNG]) -> Env:
 @dispatch
 def init[X, Y](t: Term[X, Y], key: Callable[[str], PRNG]) -> Env:
     raise NotImplementedError
-
-
-def start_state[X, Y](
-    t: Term[X, Y],
-    states: frozenset[str],
-    theta: Vector[Par],
-    p: Env,
-    key: Callable[[str], PRNG],
-) -> Callable[[jax.Array], jax.Array]:
-    only_states = restrict_keys(states)
-
-    def run(vector: jax.Array) -> jax.Array:
-        trained_params = theta.to_param(vector)
-        whole_params = keep_left(trained_params, p)
-        state = start(t, whole_params, key)
-        tracked_state = only_states(state)
-        return to_vector(tracked_state).vector
-
-    return run
 
 
 @overload
@@ -194,24 +183,11 @@ def start[X, Y](t: Learn[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def start[X, Y](t: Rtrl[X, Y] | Rflo[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
-    s = start(t.cell, p, key)
-    theta = to_vector(restrict_keys(t.targets)(p))
-    tracked = to_vector(restrict_keys(t.states)(s)).vector
-    differentiate = jax.jacfwd if tracked.size > theta.vector.size else jax.jacrev
-    sensitivity = JACOBIAN(differentiate(start_state(t.cell, t.states, theta, p, key))(theta.vector))
-    return keep_left(s, Env(influences=pmap({t.influence: sensitivity})))
-
-
-@overload
-def start[X, Y](t: Uoro[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
-    s = start(t.cell, p, key)
-    theta = to_vector(restrict_keys(t.targets)(p))
-    noise_key, next_key = jax.random.split(key(t.prng))
-    state, backward = jax.vjp(start_state(t.cell, t.states, theta, p, key), theta.vector)
-    nu = t.distribution(PRNG(noise_key), state.shape)
-    (projected,) = backward(nu)
-    return keep_left(s, Env(uoros=pmap({t.aux: (nu, projected)}), prngs=pmap({t.prng: PRNG(next_key)})))
+def start[X, Y](t: Gradient[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
+    gradient_memory_origin = t.learning_rule.gradient_memory_origin(lambda q, cell_key: start(t.cell, q, cell_key))
+    cell_state = start(t.cell, p, key)
+    gradient_memory = gradient_memory_origin.start(p, key)
+    return keep_left(cell_state, gradient_memory)
 
 
 @overload

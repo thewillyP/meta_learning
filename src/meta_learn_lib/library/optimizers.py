@@ -3,16 +3,18 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import optax
+from donotation import do
 from pyrsistent import pmap
 
 from ..backend.autodiff import detach
-from ..backend.optimizer import Optimizer, optimizer_reparam
+from ..category.lens import Lens
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
 from ..choices.initializers import Init, initializer
 from ..choices.starters import Start, starter
 from ..environment.env import HP, Env, Log, Par, St
+from ..environment.optimizer import Optimizer
 from ..environment.origin import Origin
 from ..environment.record import recordwise, restrict_keys
 from ..lib_types import PRNG, SCALAR
@@ -48,6 +50,24 @@ def exponentiated_gradient(
         return optax.chain(scale_by_sign_of_param(), add_scalar_wd(h.scalars[wd]), base(h))
 
     return make
+
+
+def optimizer_reparam(
+    get: Callable[[HP, Par], Par],
+    update: Callable[[HP, Par, Par], Writer[Log, Par]],
+    monoid: Monoid[HP, HP],
+) -> ParaLens[Log, HP, HP, Par, Par, Par, Par]:
+    def run(hz: tuple[HP, Par]) -> Writer[Log, tuple[Par, Callable[[Par], Writer[Log, tuple[HP, Par]]]]]:
+        h, z = hz
+
+        @do()
+        def backward(dp: Par):
+            z_next = yield from update(h, z, dp)
+            return pure(Proxy[Log](), (monoid.mempty(h), z_next))
+
+        return pure(Proxy[Log](), (get(h, z), backward))
+
+    return ParaLens(Lens(run), monoid)
 
 
 def optimizer(

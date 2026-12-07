@@ -12,11 +12,11 @@ from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
 from ..environment.env import HP, Env, Log, Par, St
+from ..environment.optimizer import Optimizer
 from ..environment.record import join, restrict_keys, split, without_keys
 from ..lib_types import PRNG
 from ..utility.util import filter_scan, zero_cotangent_like
 from .autodiff import mealy_autodiff, para_autodiff
-from .optimizer import Optimizer
 
 
 def scan[X, DX, Y, DY](

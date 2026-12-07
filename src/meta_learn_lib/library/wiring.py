@@ -11,6 +11,10 @@ def copy[X]() -> Lift[X, tuple[X, X]]:
     return Lift(autodiff.copy(Proxy[tuple[X, X]]()))
 
 
+def fst[X, Z]() -> Lift[tuple[X, Z], X]:
+    return Lift(autodiff.fst(Proxy[tuple[X, X, Z]]()))
+
+
 def add() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:
     def plus(pair: tuple[jax.Array, jax.Array]) -> jax.Array:
         left, right = pair

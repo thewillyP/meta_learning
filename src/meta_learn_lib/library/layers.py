@@ -14,6 +14,7 @@ from ..environment.origin import both
 from ..environment.record import restrict_keys
 from ..language.term import Cell, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
+from .wiring import fst
 
 
 def source(name: str) -> Cell[tuple[()], jax.Array]:
@@ -41,7 +42,7 @@ def linear(n_in: int, n: int, weights: tuple[str, Init]) -> Cell[jax.Array, jax.
     return Cell(step, no_state(init))
 
 
-def bias(n: int, offset: tuple[str, Init]) -> Cell[jax.Array, jax.Array]:
+def bias(shape: tuple[int, ...], offset: tuple[str, Init]) -> Cell[jax.Array, jax.Array]:
     name, kind = offset
 
     def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
@@ -49,7 +50,7 @@ def bias(n: int, offset: tuple[str, Init]) -> Cell[jax.Array, jax.Array]:
         return pure(Proxy[Log](), (s, x + b))
 
     def init(key: Callable[[str], PRNG]) -> Par:
-        return Env(biases=pmap({name: BIAS(initializer(kind)(key(name), (n,)))}))
+        return Env(biases=pmap({name: BIAS(initializer(kind)(key(name), shape))}))
 
     return Cell(step, no_state(init))
 
@@ -61,6 +62,62 @@ def norm(n: int, layer: tuple[str, Norm]) -> Cell[jax.Array, jax.Array]:
         return pure(Proxy[Log](), (s, p.norms[name](x)))
 
     return Cell(step, no_state(lambda key: Env(norms=pmap({name: normalizer(kind, n)}))))
+
+
+def conv2d(
+    c_in: int,
+    c_out: int,
+    kernel_size: int,
+    stride: int,
+    padding: int,
+    use_bias: bool,
+    weights: str,
+) -> Cell[jax.Array, jax.Array]:
+    def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
+        return pure(Proxy[Log](), (s, p.convs[weights](x)))
+
+    def init(key: Callable[[str], PRNG]) -> Par:
+        module = eqx.nn.Conv2d(
+            in_channels=c_in,
+            out_channels=c_out,
+            kernel_size=kernel_size,
+            stride=stride,
+            padding=padding,
+            use_bias=use_bias,
+            key=key(weights),
+        )
+        return Env(convs=pmap({weights: module}))
+
+    return Cell(step, no_state(init))
+
+
+def conv_transpose2d(
+    c_in: int,
+    c_out: int,
+    kernel_size: int,
+    stride: int,
+    padding: int,
+    output_padding: int,
+    use_bias: bool,
+    weights: str,
+) -> Cell[jax.Array, jax.Array]:
+    def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
+        return pure(Proxy[Log](), (s, p.conv_transposes[weights](x)))
+
+    def init(key: Callable[[str], PRNG]) -> Par:
+        module = eqx.nn.ConvTranspose2d(
+            in_channels=c_in,
+            out_channels=c_out,
+            kernel_size=kernel_size,
+            stride=stride,
+            padding=padding,
+            output_padding=output_padding,
+            use_bias=use_bias,
+            key=key(weights),
+        )
+        return Env(conv_transposes=pmap({weights: module}))
+
+    return Cell(step, no_state(init))
 
 
 def recurrent(
@@ -132,6 +189,61 @@ def store(n: int, hidden: tuple[str, Init, Start]) -> Cell[jax.Array, jax.Array]
     return Cell(step, starter(start_kind, init_state, restrict_keys(frozenset({name}))))
 
 
+def gru_cell(
+    n_in: int,
+    n: int,
+    use_bias: bool,
+    weights: str,
+    hidden: tuple[str, Init, Start],
+) -> Cell[jax.Array, jax.Array]:
+    hid, kind_hid, start_kind = hidden
+
+    def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
+        gates, a = p.grus[weights], s.activations[hid]
+        return pure(Proxy[Log](), (s, gates(x, a)))
+
+    def init_weights(key: Callable[[str], PRNG]) -> Par:
+        return Env(grus=pmap({weights: eqx.nn.GRUCell(n_in, n, use_bias=use_bias, key=key(weights))}))
+
+    def init_state(key: Callable[[str], PRNG]) -> Env:
+        return Env(activations=pmap({hid: ACTIVATION(initializer(kind_hid)(key(hid), (n,)))}))
+
+    gate_weights = no_state(init_weights)
+    hidden_state = starter(start_kind, init_state, restrict_keys(frozenset({hid})))
+
+    return Cell(step, both(gate_weights, hidden_state))
+
+
+def lstm_cell(
+    n_in: int,
+    n: int,
+    use_bias: bool,
+    weights: str,
+    hidden: tuple[str, Init, Start],
+    memory: tuple[str, Init, Start],
+) -> Cell[jax.Array, tuple[jax.Array, jax.Array]]:
+    (hid, kind_hid, start_hid), (mem, kind_mem, start_mem) = hidden, memory
+
+    def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, tuple[jax.Array, jax.Array]]]:
+        gates, h, c = p.lstms[weights], s.activations[hid], s.activations[mem]
+        return pure(Proxy[Log](), (s, gates(x, (h, c))))
+
+    def init_weights(key: Callable[[str], PRNG]) -> Par:
+        return Env(lstms=pmap({weights: eqx.nn.LSTMCell(n_in, n, use_bias=use_bias, key=key(weights))}))
+
+    def init_hidden(key: Callable[[str], PRNG]) -> Env:
+        return Env(activations=pmap({hid: ACTIVATION(initializer(kind_hid)(key(hid), (n,)))}))
+
+    def init_memory(key: Callable[[str], PRNG]) -> Env:
+        return Env(activations=pmap({mem: ACTIVATION(initializer(kind_mem)(key(mem), (n,)))}))
+
+    gate_weights = no_state(init_weights)
+    hidden_state = starter(start_hid, init_hidden, restrict_keys(frozenset({hid})))
+    memory_state = starter(start_mem, init_memory, restrict_keys(frozenset({mem})))
+
+    return Cell(step, both(gate_weights, both(hidden_state, memory_state)))
+
+
 def rnn(
     n_in: int,
     n: int,
@@ -139,13 +251,40 @@ def rnn(
     w_rec: str,
     w_in: str,
     offset: str,
+    normalization: tuple[str, Norm],
     time_constant: tuple[str, Init],
     hidden: tuple[str, Init, Start],
 ) -> Term[jax.Array, jax.Array]:
     return (
         recurrent(n_in, n, (w_rec, Orthogonal()), (w_in, LecunNormal()), hidden)
-        >> bias(n, (offset, Zeros()))
+        >> bias((n,), (offset, Zeros()))
+        >> norm(n, normalization)
         >> activation(act)
         >> leaky(n, time_constant, hidden)
         >> store(n, hidden)
     )
+
+
+def gru(
+    n_in: int,
+    n: int,
+    use_bias: bool,
+    weights: str,
+    time_constant: tuple[str, Init],
+    hidden: tuple[str, Init, Start],
+) -> Term[jax.Array, jax.Array]:
+    return gru_cell(n_in, n, use_bias, weights, hidden) >> leaky(n, time_constant, hidden) >> store(n, hidden)
+
+
+def lstm(
+    n_in: int,
+    n: int,
+    use_bias: bool,
+    weights: str,
+    time_constant: tuple[str, Init],
+    hidden: tuple[str, Init, Start],
+    memory: tuple[str, Init, Start],
+) -> Term[jax.Array, jax.Array]:
+    update_hidden = leaky(n, time_constant, hidden) >> store(n, hidden)
+    update_memory = leaky(n, time_constant, memory) >> store(n, memory)
+    return lstm_cell(n_in, n, use_bias, weights, hidden, memory) >> (update_hidden @ update_memory) >> fst()

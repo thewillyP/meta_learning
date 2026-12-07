@@ -22,6 +22,10 @@ class GroupNorm(Norm):
     channelwise_affine: bool
 
 
+@dataclass(frozen=True)
+class NoNorm(Norm): ...
+
+
 @overload
 def normalizer(t: LayerNorm, n: int) -> eqx.nn.LayerNorm:
     return eqx.nn.LayerNorm(n, eps=t.epsilon, use_weight=t.use_weight, use_bias=t.use_bias)
@@ -33,10 +37,15 @@ def normalizer(t: GroupNorm, n: int) -> eqx.nn.GroupNorm:
 
 
 @overload
-def normalizer(t: Norm, n: int) -> eqx.nn.LayerNorm | eqx.nn.GroupNorm:
+def normalizer(t: NoNorm, n: int) -> eqx.nn.Identity:
+    return eqx.nn.Identity()
+
+
+@overload
+def normalizer(t: Norm, n: int) -> eqx.nn.LayerNorm | eqx.nn.GroupNorm | eqx.nn.Identity:
     raise TypeError(f"no normalizer for {type(t).__name__}")
 
 
 @dispatch
-def normalizer(t: Norm, n: int) -> eqx.nn.LayerNorm | eqx.nn.GroupNorm:
+def normalizer(t: Norm, n: int) -> eqx.nn.LayerNorm | eqx.nn.GroupNorm | eqx.nn.Identity:
     raise TypeError(f"no normalizer for {type(t).__name__}")

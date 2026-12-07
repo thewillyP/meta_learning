@@ -200,14 +200,26 @@ def leaky(n: int, time_constant: tuple[str, Init], hidden: tuple[str, Init, Star
     return Cell(step, both(constant, hidden_state))
 
 
-def store(n: int, hidden: tuple[str, Init, Start]) -> Cell[jax.Array, jax.Array]:
+def store(shape: tuple[int, ...], hidden: tuple[str, Init, Start]) -> Cell[jax.Array, jax.Array]:
     name, kind, start_kind = hidden
 
     def step(p: Par, s: St, a_new: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
         return pure(Proxy[Log](), (Env.activations[name].set(s, ACTIVATION(a_new)), a_new))
 
     def init_state(key: Callable[[str], PRNG]) -> Env:
-        return Env(activations=pmap({name: ACTIVATION(initializer(kind)(key(name), (n,)))}))
+        return Env(activations=pmap({name: ACTIVATION(initializer(kind)(key(name), shape))}))
+
+    return Cell(step, starter(start_kind, init_state, restrict_keys(frozenset({name}))))
+
+
+def recall(shape: tuple[int, ...], hidden: tuple[str, Init, Start]) -> Cell[tuple[()], jax.Array]:
+    name, kind, start_kind = hidden
+
+    def step(p: Par, s: St, _: tuple[()]) -> Writer[Log, tuple[St, jax.Array]]:
+        return pure(Proxy[Log](), (s, s.activations[name]))
+
+    def init_state(key: Callable[[str], PRNG]) -> Env:
+        return Env(activations=pmap({name: ACTIVATION(initializer(kind)(key(name), shape))}))
 
     return Cell(step, starter(start_kind, init_state, restrict_keys(frozenset({name}))))
 
@@ -284,7 +296,7 @@ def rnn(
         >> norm(n, normalization)
         >> activation(act)
         >> leaky(n, time_constant, hidden)
-        >> store(n, hidden)
+        >> store((n,), hidden)
     )
 
 
@@ -296,7 +308,7 @@ def gru(
     time_constant: tuple[str, Init],
     hidden: tuple[str, Init, Start],
 ) -> Term[jax.Array, jax.Array]:
-    return gru_cell(n_in, n, use_bias, weights, hidden) >> leaky(n, time_constant, hidden) >> store(n, hidden)
+    return gru_cell(n_in, n, use_bias, weights, hidden) >> leaky(n, time_constant, hidden) >> store((n,), hidden)
 
 
 def lstm(
@@ -308,6 +320,6 @@ def lstm(
     hidden: tuple[str, Init, Start],
     memory: tuple[str, Init, Start],
 ) -> Term[jax.Array, jax.Array]:
-    update_hidden = leaky(n, time_constant, hidden) >> store(n, hidden)
-    update_memory = leaky(n, time_constant, memory) >> store(n, memory)
+    update_hidden = leaky(n, time_constant, hidden) >> store((n,), hidden)
+    update_memory = leaky(n, time_constant, memory) >> store((n,), memory)
     return lstm_cell(n_in, n, use_bias, weights, hidden, memory) >> (update_hidden @ update_memory) >> fst()

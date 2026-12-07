@@ -3,8 +3,18 @@ import jax.numpy as jnp
 
 from ..backend import autodiff
 from ..backend.autodiff import R, logged
+from ..category import lens
 from ..category.lib_types import Proxy, Unit
+from ..environment.env import Env
 from ..language.term import Lift
+
+
+def identity[X]() -> Lift[X, X]:
+    return Lift(lens.identity(Proxy[tuple[Env, X, X]]()))
+
+
+def drop[X]() -> Lift[X, Unit]:
+    return Lift(autodiff.drop(Proxy[X]()))
 
 
 def copy[X]() -> Lift[X, tuple[X, X]]:
@@ -15,12 +25,20 @@ def fst[X, Z]() -> Lift[tuple[X, Z], X]:
     return Lift(autodiff.fst(Proxy[tuple[X, X, Z]]()))
 
 
+def concat() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:
+    return Lift(R(lambda pair: jnp.concatenate([jnp.ravel(part) for part in pair])))
+
+
 def add() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:
     def plus(pair: tuple[jax.Array, jax.Array]) -> jax.Array:
         left, right = pair
         return left + right
 
     return Lift(R(plus))
+
+
+def first() -> Lift[jax.Array, jax.Array]:
+    return Lift(R(lambda outputs: outputs[0]))
 
 
 def last() -> Lift[jax.Array, jax.Array]:

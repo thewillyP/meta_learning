@@ -1,6 +1,7 @@
+import contextlib
 import itertools
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 import equinox as eqx
 import grain
@@ -39,7 +40,10 @@ class Experiment[Y]:
     logs: tuple[LogTo, ...]
 
 
-def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints, logging: Logging) -> Env:
+def calls[Y](
+    experiment: Experiment[Y],
+    checkpoints: Checkpoints,
+) -> tuple[Checkpoint, Generator[tuple[Checkpoint, Env]]]:
     parameter_seed = fold_in(experiment.global_seed, zlib.crc32(b"parameters"), experiment.parameter_seed)
     whole = experiment.program.scan(to_scan=frozenset(layout(experiment.program)), length=experiment.steps_per_call)
     parameters, start_state = init_and_start(whole, PRNG(jax.random.key(parameter_seed)))
@@ -73,20 +77,33 @@ def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints, logging: Logging
     jitted = eqx.filter_jit(one_call, donate="all-except-first")
     compiled: Callable[[Env, Env, Env], tuple[Env, Env]] = jitted.lower(parameters, begin.state, first_data).compile()
 
-    state = begin.state
-    remaining = itertools.islice(itertools.chain([first_data], stream), experiment.calls - begin.calls_done)
-    for calls_done, data in enumerate(remaining, start=begin.calls_done + 1):
-        state, logs = compiled(parameters, state, data)
-        logging.write(table_of(logs, (calls_done - 1) * experiment.steps_per_call, experiment.log_every))
-        if not all(bool(jnp.all(jnp.isfinite(logs.arrays[name]))) for name in experiment.must_stay_finite):
-            watched = sorted(experiment.must_stay_finite)
-            print(f"[abort] non-finite value in {watched} at call {calls_done}; stopping.")
-            break
-        if experiment.checkpoint_every > 0 and calls_done % experiment.checkpoint_every == 0:
-            logging.flush()
-            save(checkpoints, Checkpoint(state=state, loader_position=stream.get_state(), calls_done=calls_done))
-    stream.close()
-    return state
+    def one_after_another() -> Generator[tuple[Checkpoint, Env]]:
+        state = begin.state
+        remaining = itertools.islice(itertools.chain([first_data], stream), experiment.calls - begin.calls_done)
+        try:
+            for calls_done, data in enumerate(remaining, start=begin.calls_done + 1):
+                state, logs = compiled(parameters, state, data)
+                yield Checkpoint(state=state, loader_position=stream.get_state(), calls_done=calls_done), logs
+        finally:
+            stream.close()
+
+    return begin, one_after_another()
+
+
+def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints, logging: Logging) -> Env:
+    reached, results = calls(experiment, checkpoints)
+    with contextlib.closing(results):
+        for reached, logs in results:
+            first_step = (reached.calls_done - 1) * experiment.steps_per_call
+            logging.write(table_of(logs, first_step, experiment.log_every))
+            if not all(bool(jnp.all(jnp.isfinite(logs.arrays[name]))) for name in experiment.must_stay_finite):
+                watched = sorted(experiment.must_stay_finite)
+                print(f"[abort] non-finite value in {watched} at call {reached.calls_done}; stopping.")
+                break
+            if experiment.checkpoint_every > 0 and reached.calls_done % experiment.checkpoint_every == 0:
+                logging.flush()
+                save(checkpoints, reached)
+    return reached.state
 
 
 def evaluate[Y](experiment: Experiment[Y], trained: Env, logging: Logging) -> Scalars:

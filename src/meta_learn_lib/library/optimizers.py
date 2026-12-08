@@ -118,8 +118,8 @@ def first_order(opt: Optimizer) -> Optimizer:
     return replace(opt, reparam=ParaLens(opt.reparam.arrow >> detach(Proxy[Par]()), opt.reparam.monoid))
 
 
-def projected(opt: Optimizer, low: float, high: float) -> Optimizer:
-    clip = over_keys(opt.targets, lambda entry: jax.tree.map(lambda a: jnp.clip(a, low, high), entry))
+def projected(opt: Optimizer, names: frozenset[str], low: float, high: float) -> Optimizer:
+    clip = over_keys(names, lambda entry: jax.tree.map(lambda a: jnp.clip(a, low, high), entry))
 
     def backward(grads: tuple[HP, Par]) -> tuple[HP, Par]:
         grad_hyperparameters, next_state = grads

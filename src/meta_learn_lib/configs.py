@@ -151,6 +151,7 @@ rnn32_meta = projected(
         eps_root=0.0,
         optstate="meta_opt",
     ),
+    names=frozenset({"lr"}),
     low=0.0,
     high=math.inf,
 )

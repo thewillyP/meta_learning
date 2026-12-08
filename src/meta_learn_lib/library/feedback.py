@@ -4,7 +4,7 @@ from ..choices.initializers import Init
 from ..choices.starters import Start
 from ..language.term import Term
 from .layers import recall, store
-from .wiring import concat, copy, drop, fst, identity, last
+from .wiring import concat, copy, fst, identity, last, paired
 
 
 def fed[Y](
@@ -42,5 +42,5 @@ def memory_scan(
     memory: tuple[str, Init, Start],
 ) -> Term[tuple[()], jax.Array]:
     shape = (slots, *cell_shape)
-    slot = copy() >> ((drop() >> inputs) @ identity()) >> concat() >> inner
+    slot = paired(identity(), inputs) >> concat() >> inner
     return recall(shape, memory) >> slot.scan(frozenset[str](), slots) >> store(shape, memory) >> last()

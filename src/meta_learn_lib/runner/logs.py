@@ -3,7 +3,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import cast, overload
 
@@ -123,7 +123,7 @@ def sqlite_sink(directory: str, run_id: str, title: str) -> Generator[Callable[[
 
 
 @contextlib.contextmanager
-def hdf5_sink(directory: str, run_id: str, title: str, log_every: int) -> Generator[Callable[[Scalars], None]]:
+def hdf5_sink(directory: str, run_id: str, title: str) -> Generator[Callable[[Scalars], None]]:
     os.makedirs(directory, exist_ok=True)
     file = h5py.File(os.path.join(directory, f"metrics_{run_id}.h5"), "a")
     file.attrs["task_id"] = run_id
@@ -134,13 +134,18 @@ def hdf5_sink(directory: str, run_id: str, title: str, log_every: int) -> Genera
             file.create_dataset(name, shape=(0,), maxshape=(None,), dtype=dtype, fillvalue=blank, chunks=(4096,))
         return cast(h5py.Dataset, file[name])
 
+    def slot_of(steps: h5py.Dataset, step: int) -> int:
+        if len(steps) == 0 or steps[-1] < step:
+            return len(steps)
+        return int(np.searchsorted(steps[:], step))
+
     def write(table: Scalars) -> None:
-        first = int(table.iterations[0]) // log_every - 1
-        last = int(table.iterations[-1]) // log_every
         for label, column in table.values.items():
             numbers = growing(label, np.float64, np.nan)
             numbers.attrs["series"] = title
             steps = growing(f"{label}_iterations", np.int32, -1)
+            first = slot_of(steps, int(table.iterations[0]))
+            last = first + len(table.iterations)
             needed = max(len(numbers), last)
             numbers.resize((needed,))
             steps.resize((needed,))
@@ -155,38 +160,35 @@ def hdf5_sink(directory: str, run_id: str, title: str, log_every: int) -> Genera
 
 
 @overload
-def opened(
-    kind: ConsoleLog, run_id: str, title: str, log_every: int
-) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: ConsoleLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
     return console_sink(title)
 
 
 @overload
-def opened(
-    kind: SqliteLog, run_id: str, title: str, log_every: int
-) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: SqliteLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
     return sqlite_sink(kind.directory, run_id, title)
 
 
 @overload
-def opened(
-    kind: Hdf5Log, run_id: str, title: str, log_every: int
-) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
-    return hdf5_sink(kind.directory, run_id, title, log_every)
+def opened(kind: Hdf5Log, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+    return hdf5_sink(kind.directory, run_id, title)
 
 
 @overload
-def opened(
-    kind: LogTo, run_id: str, title: str, log_every: int
-) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: LogTo, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
     raise TypeError(f"no way to log to {type(kind).__name__}")
 
 
 @dispatch
-def opened(
-    kind: LogTo, run_id: str, title: str, log_every: int
-) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: LogTo, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
     raise TypeError(f"no way to log to {type(kind).__name__}")
+
+
+def under(prefix: str, logging: Logging) -> Logging:
+    def write(table: Scalars) -> None:
+        logging.write(replace(table, values={prefix + label: column for label, column in table.values.items()}))
+
+    return Logging(write=write, flush=logging.flush)
 
 
 @contextlib.contextmanager
@@ -203,9 +205,9 @@ def in_background(write: Callable[[Scalars], None]) -> Generator[Logging]:
 
 
 @contextlib.contextmanager
-def logging_to(kinds: tuple[LogTo, ...], run_id: str, title: str, log_every: int) -> Generator[Logging]:
+def logging_to(kinds: tuple[LogTo, ...], run_id: str, title: str) -> Generator[Logging]:
     with contextlib.ExitStack() as stack:
-        sinks = [stack.enter_context(opened(kind, run_id, title, log_every)) for kind in kinds]
+        sinks = [stack.enter_context(opened(kind, run_id, title)) for kind in kinds]
 
         def write_to_all(table: Scalars) -> None:
             if len(table.iterations) > 0:

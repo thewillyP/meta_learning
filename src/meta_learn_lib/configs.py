@@ -249,7 +249,7 @@ rnn32_train_data = Mnist(
     cut=Patches(height=1, width=RNN32_COLUMNS),
     spurious_pixel=False,
 )
-rnn32_feeds = train_validation_test(
+rnn32_train_feed, rnn32_validation_feed, rnn32_test_feed = train_validation_test(
     train_and_validation=Examples(dataset=rnn32_train_data, names=("x", "tgt")),
     test=Examples(dataset=replace(rnn32_train_data, train=False), names=("x", "tgt")),
     sizes=(50_000, 10_000),
@@ -258,7 +258,7 @@ rnn32_feeds = train_validation_test(
 )
 OHO_RNN32 = Experiment(
     program=oho_rnn32,
-    feeds=rnn32_feeds,
+    feeds=(rnn32_train_feed, rnn32_validation_feed, rnn32_test_feed),
     root=DATA_ROOT,
     steps_per_call=500,
     calls=100,
@@ -271,6 +271,15 @@ OHO_RNN32 = Experiment(
     log_every=1,
     log_title="train",
     logs=(Hdf5Log(directory=LOG_ROOT),),
+)
+OHO_RNN32_EVALUATION = replace(
+    OHO_RNN32,
+    program=rnn32_tested,
+    feeds=(rnn32_test_feed,),
+    steps_per_call=100,
+    calls=1,
+    must_stay_finite=frozenset({"test_loss"}),
+    checkpoint_every=0,
 )
 
 VAE_LATENT = 2
@@ -430,7 +439,7 @@ vae_train_data = Mnist(
     cut=Whole(),
     spurious_pixel=False,
 )
-vae_feeds = train_validation_test(
+vae_train_feed, vae_validation_feed, vae_test_feed = train_validation_test(
     train_and_validation=Examples(dataset=vae_train_data, names=("image", "label")),
     test=Examples(dataset=replace(vae_train_data, train=False), names=("image", "label")),
     sizes=(50_000, 10_000),
@@ -439,7 +448,7 @@ vae_feeds = train_validation_test(
 )
 VAE_BASELINE = Experiment(
     program=vae_baseline,
-    feeds=vae_feeds,
+    feeds=(vae_train_feed, vae_validation_feed, vae_test_feed),
     root=DATA_ROOT,
     steps_per_call=50,
     calls=2_000,
@@ -452,6 +461,15 @@ VAE_BASELINE = Experiment(
     log_every=1,
     log_title="vae_baseline",
     logs=(Hdf5Log(directory=LOG_ROOT),),
+)
+VAE_BASELINE_EVALUATION = replace(
+    VAE_BASELINE,
+    program=vae_tested,
+    feeds=(vae_test_feed,),
+    steps_per_call=10,
+    calls=1,
+    must_stay_finite=frozenset({"test_loss"}),
+    checkpoint_every=0,
 )
 
 MEMSCAN_PIXELS = 28 * 28
@@ -571,7 +589,7 @@ memscan_train_data = Mnist(
     cut=Whole(),
     spurious_pixel=False,
 )
-memscan_feeds = train_validation_test(
+memscan_train_feed, memscan_validation_feed, memscan_test_feed = train_validation_test(
     train_and_validation=Examples(dataset=memscan_train_data, names=("x", "tgt")),
     test=Examples(dataset=replace(memscan_train_data, train=False), names=("x", "tgt")),
     sizes=(50_000, 10_000),
@@ -580,7 +598,7 @@ memscan_feeds = train_validation_test(
 )
 MEMSCAN_TINY = Experiment(
     program=memscan_tiny,
-    feeds=memscan_feeds,
+    feeds=(memscan_train_feed, memscan_validation_feed, memscan_test_feed),
     root=DATA_ROOT,
     steps_per_call=500,
     calls=15,
@@ -593,4 +611,13 @@ MEMSCAN_TINY = Experiment(
     log_every=1,
     log_title="no_oho",
     logs=(Hdf5Log(directory=LOG_ROOT),),
+)
+MEMSCAN_TINY_EVALUATION = replace(
+    MEMSCAN_TINY,
+    program=memscan_tested,
+    feeds=(memscan_test_feed,),
+    steps_per_call=100,
+    calls=1,
+    must_stay_finite=frozenset({"test_loss"}),
+    checkpoint_every=0,
 )

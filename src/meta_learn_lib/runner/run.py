@@ -6,6 +6,7 @@ import equinox as eqx
 import grain
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ..data.feed import Feed, dataloader
 from ..environment.env import Env
@@ -16,8 +17,8 @@ from ..language.layout import layout
 from ..language.term import Term
 from ..lib_types import PRNG
 from ..utility.util import fold_in
-from .checkpoints import Checkpoint, Checkpoints, latest, save
-from .logs import Logging, LogTo, table_of
+from .checkpoints import Checkpoint, Checkpoints, StartingFrom, latest, save
+from .logs import Logging, LogTo, Scalars, table_of, under
 
 
 @dataclass(frozen=True)
@@ -86,3 +87,20 @@ def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints, logging: Logging
             save(checkpoints, Checkpoint(state=state, loader_position=stream.get_state(), calls_done=calls_done))
     stream.close()
     return state
+
+
+def evaluate[Y](experiment: Experiment[Y], trained: Env, logging: Logging) -> Scalars:
+    tables: list[Scalars] = []
+    per_step = under("eval/", logging)
+
+    def write(table: Scalars) -> None:
+        tables.append(table)
+        per_step.write(table)
+
+    run(experiment, StartingFrom(state=trained), Logging(write=write, flush=logging.flush))
+    means = Scalars(
+        iterations=tables[-1].iterations[-1:],
+        values={label: np.array([np.nanmean([table.values[label] for table in tables])]) for label in tables[0].values},
+    )
+    under("eval_accumulated/", logging).write(means)
+    return means

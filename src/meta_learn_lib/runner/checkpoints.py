@@ -1,6 +1,6 @@
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import overload
 import equinox as eqx
 import jax
@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from plum import dispatch
 
 from ..environment.env import Env
+from ..environment.record import keep_left, names, restrict_keys
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,11 @@ class NoCheckpoints(Checkpoints): ...
 @dataclass(frozen=True)
 class FileCheckpoints(Checkpoints):
     directory: str
+
+
+@dataclass(frozen=True)
+class StartingFrom(Checkpoints):
+    state: Env
 
 
 def keys_to_data(state: Env) -> Env:
@@ -66,6 +72,11 @@ def save(place: FileCheckpoints, checkpoint: Checkpoint) -> None:
 
 
 @overload
+def save(place: StartingFrom, checkpoint: Checkpoint) -> None:
+    return None
+
+
+@overload
 def save(place: Checkpoints, checkpoint: Checkpoint) -> None:
     raise TypeError(f"no way to save to {type(place).__name__}")
 
@@ -94,6 +105,12 @@ def latest(place: FileCheckpoints, fresh: Checkpoint) -> Checkpoint:
         loader_position=metadata["loader_position"],
         calls_done=metadata["calls_done"],
     )
+
+
+@overload
+def latest(place: StartingFrom, fresh: Checkpoint) -> Checkpoint:
+    given = jax.tree.map(jnp.copy, restrict_keys(names(fresh.state))(place.state))
+    return replace(fresh, state=keep_left(given, fresh.state))
 
 
 @overload

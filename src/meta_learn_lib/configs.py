@@ -24,10 +24,12 @@ from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, halves, identity, last, log, paired, reshape, seed
+from .run import Experiment
 from .utility.util import prefixed
 
 LABEL_MASK = -1.0
 UNLABELED_MASK = -100.0
+DATA_ROOT = "/scratch/wlp9800/datasets/data"
 
 
 def batched_loss[X, Y](
@@ -252,6 +254,18 @@ rnn32_feeds = train_validation_test(
     seed=1,
     padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
 )
+OHO_RNN32 = Experiment(
+    program=oho_rnn32,
+    feeds=rnn32_feeds,
+    root=DATA_ROOT,
+    steps_per_call=500,
+    calls=100,
+    global_seed=14,
+    parameter_seed=1,
+    loader_seed=1,
+    prefetch_buffer_size=2,
+    must_stay_finite=frozenset({"train_loss"}),
+)
 
 VAE_LATENT = 2
 VAE_TRAIN_BATCH = 1000
@@ -417,6 +431,18 @@ vae_feeds = train_validation_test(
     seed=1,
     padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
 )
+VAE_BASELINE = Experiment(
+    program=vae_baseline,
+    feeds=vae_feeds,
+    root=DATA_ROOT,
+    steps_per_call=50,
+    calls=2_000,
+    global_seed=42,
+    parameter_seed=1,
+    loader_seed=1,
+    prefetch_buffer_size=2,
+    must_stay_finite=frozenset({"train_loss"}),
+)
 
 MEMSCAN_PIXELS = 28 * 28
 MEMSCAN_SLOTS = 32
@@ -541,4 +567,16 @@ memscan_feeds = train_validation_test(
     sizes=(50_000, 10_000),
     seed=1,
     padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
+)
+MEMSCAN_TINY = Experiment(
+    program=memscan_tiny,
+    feeds=memscan_feeds,
+    root=DATA_ROOT,
+    steps_per_call=500,
+    calls=15,
+    global_seed=14,
+    parameter_seed=1,
+    loader_seed=1,
+    prefetch_buffer_size=2,
+    must_stay_finite=frozenset({"train_loss"}),
 )

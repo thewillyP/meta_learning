@@ -220,6 +220,6 @@ def init_and_start[X, Y](t: Term[X, Y], key: PRNG) -> tuple[Par, St]:
 
 
 def number_of_entries[X, Y](t: Term[X, Y], names: frozenset[str]) -> int:
-    params = init(t, by_name(PRNG(jax.random.PRNGKey(0))))
+    params = init(t, by_name(PRNG(jax.random.key(0))))
     arrays = eqx.filter(restrict_keys(names)(params), eqx.is_inexact_array)
     return sum(a.size for a in jax.tree.leaves(arrays))

@@ -1,0 +1,73 @@
+import itertools
+import zlib
+from collections.abc import Callable
+from dataclasses import dataclass
+import equinox as eqx
+import grain
+import jax
+import jax.numpy as jnp
+
+from .data.feed import Feed, dataloader
+from .environment.env import Env
+from .environment.record import fold, recordwise
+from .language.build import build
+from .language.init import init_and_start
+from .language.layout import layout
+from .language.term import Term
+from .lib_types import PRNG
+from .utility.util import fold_in
+
+
+@dataclass(frozen=True)
+class Experiment[Y]:
+    program: Term[tuple[()], Y]
+    feeds: tuple[Feed, ...]
+    root: str
+    steps_per_call: int
+    calls: int
+    global_seed: int
+    parameter_seed: int
+    loader_seed: int
+    prefetch_buffer_size: int
+    must_stay_finite: frozenset[str]
+
+
+def run[Y](experiment: Experiment[Y]) -> tuple[Env, tuple[Env, ...]]:
+    parameter_seed = fold_in(experiment.global_seed, zlib.crc32(b"parameters"), experiment.parameter_seed)
+    whole = experiment.program.scan(to_scan=frozenset(layout(experiment.program)), length=experiment.steps_per_call)
+    parameters, start_state = init_and_start(whole, PRNG(jax.random.key(parameter_seed)))
+    loader = dataloader(
+        layouts=layout(whole),
+        feeds=experiment.feeds,
+        root=experiment.root,
+        global_seed=experiment.global_seed,
+        loader_seed=experiment.loader_seed,
+    )
+    stream = iter(
+        grain.experimental.ThreadPrefetchIterDataset(
+            loader,
+            prefetch_buffer_size=experiment.prefetch_buffer_size,
+        )
+    )
+    machine = build(whole)
+
+    def one_call(parameters: Env, state: Env, data: Env) -> tuple[Env, Env]:
+        result = machine.step.arrow.run((recordwise().mappend(parameters, data), (state, ())))
+        (next_state, _), _ = result.value
+        return next_state, fold(result.log)
+
+    first_data = next(stream)
+    jitted = eqx.filter_jit(one_call, donate="all-except-first")
+    compiled: Callable[[Env, Env, Env], tuple[Env, Env]] = jitted.lower(parameters, start_state, first_data).compile()
+
+    state = start_state
+    logs_per_call: list[Env] = []
+    for data in itertools.islice(itertools.chain([first_data], stream), experiment.calls):
+        state, logs = compiled(parameters, state, data)
+        logs_per_call.append(logs)
+        if not all(bool(jnp.all(jnp.isfinite(logs.arrays[name]))) for name in experiment.must_stay_finite):
+            watched = sorted(experiment.must_stay_finite)
+            print(f"[abort] non-finite value in {watched} at call {len(logs_per_call)}; stopping.")
+            break
+    stream.close()
+    return state, tuple(logs_per_call)

@@ -81,9 +81,11 @@ def calls_of_feed(
     layouts: Mapping[str, Layout],
     feed: Feed,
     root: str,
-    seed: int,
+    global_seed: int,
+    loader_seed: int,
 ) -> list[grain.IterDataset[dict[str, np.ndarray]]]:
-    arrays = read(feed.pool, root)
+    arrays = read(feed.pool, root, global_seed)
+    seed = fold_in(global_seed, zlib.crc32(b"loader"), loader_seed, zlib.crc32(feed.prefix.encode()))
     asked = {field: layouts[feed.prefix + field] for field in arrays if feed.prefix + field in layouts}
     axes = {field: draw_axes(found, arrays[field]) for field, found in asked.items()}
     groups = {
@@ -96,13 +98,10 @@ def dataloader(
     layouts: Mapping[str, Layout],
     feeds: tuple[Feed, ...],
     root: str,
-    seed: int,
+    global_seed: int,
+    loader_seed: int,
 ) -> grain.IterDataset[Env]:
-    streams = [
-        stream
-        for feed in feeds
-        for stream in calls_of_feed(layouts, feed, root, fold_in(seed, zlib.crc32(feed.prefix.encode())))
-    ]
+    streams = [stream for feed in feeds for stream in calls_of_feed(layouts, feed, root, global_seed, loader_seed)]
     side_by_side = cast(
         grain.IterDataset[tuple[dict[str, np.ndarray], ...]],
         grain.experimental.ZipIterDataset(streams),

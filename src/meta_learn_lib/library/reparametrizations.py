@@ -71,7 +71,7 @@ def broadcast(names: frozenset[str], shape: tuple[int, ...]) -> Reparametrizatio
 def low_rank(weights: str, left: str, right: str, rank: int) -> Reparametrization:
     def expand(q: Env) -> Env:
         A, B = q.arrays[left], q.arrays[right]
-        shell = eqx.nn.Linear(B.shape[1], A.shape[0], use_bias=False, key=jax.random.PRNGKey(0))
+        shell = eqx.nn.Linear(B.shape[1], A.shape[0], use_bias=False, key=jax.random.key(0))
         layer = eqx.tree_at(lambda m: m.weight, shell, A @ B)
         without_factors = Env.arrays.over(q, lambda a: a.discard(left).discard(right))
         return Env.linears[weights].set(without_factors, layer)

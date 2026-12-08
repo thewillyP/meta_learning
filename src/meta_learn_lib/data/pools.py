@@ -1,12 +1,13 @@
 import itertools
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast, overload
-
 import grain
 import numpy as np
 from plum import dispatch
 
+from ..utility.util import fold_in
 from .datasets import Dataset, load
 
 
@@ -43,44 +44,45 @@ def number_of_examples(arrays: Mapping[str, np.ndarray]) -> int:
 
 
 @overload
-def dataset_of(kind: Given, root: str) -> grain.MapDataset[dict[str, np.ndarray]]:
+def dataset_of(kind: Given, root: str, global_seed: int) -> grain.MapDataset[dict[str, np.ndarray]]:
     rows = grain.MapDataset.range(number_of_examples(kind.arrays))
     return rows.map(lambda row: {name: array[row] for name, array in kind.arrays.items()})
 
 
 @overload
-def dataset_of(kind: Examples, root: str) -> grain.MapDataset[dict[str, np.ndarray]]:
+def dataset_of(kind: Examples, root: str, global_seed: int) -> grain.MapDataset[dict[str, np.ndarray]]:
     return load(kind.dataset, root).map(lambda example: dict(zip(kind.names, example)))
 
 
 @overload
-def dataset_of(kind: Part, root: str) -> grain.MapDataset[dict[str, np.ndarray]]:
+def dataset_of(kind: Part, root: str, global_seed: int) -> grain.MapDataset[dict[str, np.ndarray]]:
     edges = tuple(itertools.pairwise(itertools.accumulate(kind.split.sizes, initial=0)))
     start, stop = edges[kind.number]
-    return dataset_of(kind.split.of, root).shuffle(seed=kind.split.seed)[start:stop]
+    seed = fold_in(global_seed, zlib.crc32(b"split"), kind.split.seed)
+    return dataset_of(kind.split.of, root, global_seed).shuffle(seed=seed)[start:stop]
 
 
 @overload
-def dataset_of(kind: Pool, root: str) -> grain.MapDataset[dict[str, np.ndarray]]:
+def dataset_of(kind: Pool, root: str, global_seed: int) -> grain.MapDataset[dict[str, np.ndarray]]:
     raise TypeError(f"no dataset for {type(kind).__name__}")
 
 
 @dispatch
-def dataset_of(kind: Pool, root: str) -> grain.MapDataset[dict[str, np.ndarray]]:
+def dataset_of(kind: Pool, root: str, global_seed: int) -> grain.MapDataset[dict[str, np.ndarray]]:
     raise TypeError(f"no dataset for {type(kind).__name__}")
 
 
 @overload
-def read(kind: Given, root: str) -> dict[str, np.ndarray]:
+def read(kind: Given, root: str, global_seed: int) -> dict[str, np.ndarray]:
     return dict(kind.arrays)
 
 
 @overload
-def read(kind: Pool, root: str) -> dict[str, np.ndarray]:
-    examples = dataset_of(kind, root)
+def read(kind: Pool, root: str, global_seed: int) -> dict[str, np.ndarray]:
+    examples = dataset_of(kind, root, global_seed)
     return cast(dict[str, np.ndarray], examples.batch(len(examples))[0])
 
 
 @dispatch
-def read(kind: Pool, root: str) -> dict[str, np.ndarray]:
+def read(kind: Pool, root: str, global_seed: int) -> dict[str, np.ndarray]:
     raise TypeError(f"no reader for {type(kind).__name__}")

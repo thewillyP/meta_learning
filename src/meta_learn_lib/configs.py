@@ -17,7 +17,7 @@ from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, mask
 from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
-from .library.wiring import add, copy, drop, halves, last, log, reshape, seed
+from .library.wiring import add, copy, drop, halves, identity, last, log, reshape, seed
 from .utility.util import prefixed
 
 LABEL_MASK = -1.0
@@ -99,10 +99,13 @@ rnn32_logits = (
     >> last()
     >> rnn32_readout
 )
-rnn32_example = rnn32_logits >> cross_entropy_with_integer_labels(
-    target="tgt",
-    mask_value=LABEL_MASK,
-    reduction=PerExample(),
+rnn32_example = (
+    copy()
+    >> (rnn32_logits @ source(name="tgt", shape=()))
+    >> cross_entropy_with_integer_labels(
+        mask_value=LABEL_MASK,
+        reduction=PerExample(),
+    )
 )
 rnn32_training = batched_loss(
     example=rnn32_example,
@@ -277,25 +280,26 @@ vae_decoder = (
         weights="decoder_convT3",
     )
 )
+vae_image = source(name="image", shape=(1, 28, 28))
 vae_reconstruction = (
-    gaussian_sample("noise")
-    >> vae_decoder
-    >> squared_error(target="image", mask_value=UNLABELED_MASK, reduction=PerExample())
+    copy()
+    >> ((gaussian_sample("noise") >> vae_decoder) @ (drop() >> vae_image))
+    >> squared_error(
+        mask_value=UNLABELED_MASK,
+        reduction=PerExample(),
+    )
 )
-vae_divergence = kl_gaussian(
-    prior=GaussianPrior(mu=0.0, log_var=0.0),
-    weight=("beta", Constant(1.0)),
-    target="image",
-    mask_value=UNLABELED_MASK,
-    reduction=PerExample(),
+vae_divergence = (
+    copy()
+    >> (identity() @ (drop() >> vae_image))
+    >> kl_gaussian(
+        prior=GaussianPrior(mu=0.0, log_var=0.0),
+        weight=("beta", Constant(1.0)),
+        mask_value=UNLABELED_MASK,
+        reduction=PerExample(),
+    )
 )
-vae_example = (
-    source(name="image", shape=(1, 28, 28))
-    >> vae_encoder
-    >> halves()
-    >> copy()
-    >> (vae_reconstruction @ vae_divergence)
-)
+vae_example = vae_image >> vae_encoder >> halves() >> copy() >> (vae_reconstruction @ vae_divergence)
 vae_elbo = (masked_mean() @ masked_mean()) >> add()
 vae_training = batched_loss(
     example=vae_example,
@@ -387,10 +391,9 @@ memscan_readout = linear(
     offset=("c", Zeros()),
 )
 memscan_example = (
-    memscan_memory
-    >> memscan_readout
+    copy()
+    >> ((memscan_memory >> memscan_readout) @ source(name="tgt", shape=()))
     >> cross_entropy_with_integer_labels(
-        target="tgt",
         mask_value=LABEL_MASK,
         reduction=PerExample(),
     )

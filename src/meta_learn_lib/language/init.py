@@ -10,7 +10,7 @@ from ..environment.env import Env, Par, St
 from ..environment.record import keep_left, relabel, restrict_keys, swap_name, without_keys
 from ..lib_types import PRNG
 from ..utility.util import by_name
-from .term import Batch, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
+from .term import Batch, Borrow, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
 
 
 def outer_key[X, Y](t: Rename[X, Y], key: Callable[[str], PRNG]) -> Callable[[str], PRNG]:
@@ -77,6 +77,15 @@ def init[X, Y](t: Learn[X, Y], key: Callable[[str], PRNG]) -> Env:
     kept_params = keep_left(untrained_params, saved_weights)
     hyperparameters = t.opt.origin.init(key)
     return keep_left(kept_params, hyperparameters)
+
+
+@overload
+def init[X, Y](t: Borrow[X, Y], key: Callable[[str], PRNG]) -> Env:
+    borrowed_origin = t.borrowed.origin(lambda body_key: init(t.body, body_key))
+    body_params = init(t.body, key)
+    kept_params = without_keys(t.borrowed.names)(body_params)
+    stored_start = borrowed_origin.init(key)
+    return keep_left(kept_params, stored_start)
 
 
 @overload
@@ -185,6 +194,15 @@ def start[X, Y](t: Learn[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
     whole_params = keep_left(body_params, kept_params)
     body_state = start(t.body, whole_params, key)
     return keep_left(learner_state, body_state)
+
+
+@overload
+def start[X, Y](t: Borrow[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
+    borrowed_origin = t.borrowed.origin(lambda body_key: init(t.body, body_key))
+    borrowed_state = borrowed_origin.start(p, key)
+    body_params = keep_left(borrowed_state, p)
+    body_state = start(t.body, body_params, key)
+    return keep_left(borrowed_state, body_state)
 
 
 @overload

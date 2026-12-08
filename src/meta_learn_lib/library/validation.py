@@ -1,13 +1,24 @@
-from ..choices.starters import Start
+from typing import Callable
+
+from ..choices.starters import Start, starter
+from ..environment.borrowed import Borrowed
+from ..environment.env import Par
+from ..environment.origin import Origin
+from ..environment.record import restrict_keys
 from ..language.term import Term
-from .optimizers import frozen
+from ..lib_types import PRNG
 
 
 def validation[X, Y](
     body: Term[X, Y],
     trained: tuple[frozenset[str], Start],
     to_reset: frozenset[str],
-    optstate: str,
     prng: str,
 ) -> Term[X, Y]:
-    return body.reset(to_reset, prng).learn(frozen(trained, optstate))
+    names, start_kind = trained
+    only_trained = restrict_keys(names)
+
+    def origin(init_body: Callable[[Callable[[str], PRNG]], Par]) -> Origin:
+        return starter(start_kind, lambda key: only_trained(init_body(key)), only_trained)
+
+    return body.reset(to_reset, prng).borrow(Borrowed(names, origin))

@@ -99,6 +99,38 @@ def scan[X, DX, Y, DY](
     return Mealy(ParaLens(Lens(run), cell.step.monoid))
 
 
+def borrow[X, DX, Y, DY](
+    body: Mealy[Log, Par, Par, St, St, X, DX, Y, DY],
+    names: frozenset[str],
+) -> Mealy[Log, Par, Par, St, St, X, DX, Y, DY]:
+    merge = body.step.monoid.mappend
+    only_borrowed = restrict_keys(names)
+    without_borrowed = without_keys(names)
+
+    @do()
+    def run(params_state_x: tuple[Par, tuple[St, X]]):
+        params, (state, x) = params_state_x
+        borrowed = only_borrowed(state)
+        body_params = merge(without_borrowed(params), borrowed)
+        body_state = without_borrowed(state)
+        (next_body_state, y), body_backward = yield from body.step.arrow.run((body_params, (body_state, x)))
+
+        @do()
+        def backward(grads: tuple[St, DY]):
+            grad_next_state, grad_y = grads
+            grad_next_body_state = without_borrowed(grad_next_state)
+            grad_body_params, (grad_body_state, grad_x) = yield from body_backward((grad_next_body_state, grad_y))
+            grad_borrowed = merge(only_borrowed(grad_body_params), only_borrowed(grad_next_state))
+            grad_params = without_borrowed(grad_body_params)
+            grad_state = merge(grad_body_state, grad_borrowed)
+            return pure(Proxy[Log](), (grad_params, (grad_state, grad_x)))
+
+        next_state = merge(next_body_state, borrowed)
+        return pure(Proxy[Log](), ((next_state, y), backward))
+
+    return Mealy(ParaLens(Lens(run), body.step.monoid))
+
+
 def learn[X, DX, Y](
     opt: Optimizer,
     body: Mealy[Log, Par, Par, St, St, X, DX, Y, Y],

@@ -2,14 +2,14 @@ from typing import overload
 from plum import dispatch
 
 from ..backend.autodiff import mealy_autodiff
-from ..backend.combinators import batch, learn, reset, scan
+from ..backend.combinators import batch, borrow, learn, reset, scan
 from ..category.lib_types import Proxy
 from ..category.mealy import Mealy, lift
 from ..environment.env import Env
 from ..environment.record import recordwise, rename
 from ..utility.util import by_name
 from .init import start
-from .term import Batch, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
+from .term import Batch, Borrow, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
 
 
 @overload
@@ -62,6 +62,11 @@ def build[X, Y](t: Batch[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 @overload
 def build[X, Y](t: Learn[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
     return learn(t.opt, build(t.body))
+
+
+@overload
+def build[X, Y](t: Borrow[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
+    return borrow(build(t.body), t.borrowed.names)
 
 
 @overload

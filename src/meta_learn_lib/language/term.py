@@ -3,6 +3,7 @@ from typing import Callable
 
 from ..category.lens import Lens
 from ..category.writer import Writer
+from ..environment.borrowed import Borrowed
 from ..environment.env import Log, Par, St
 from ..environment.learning_rule import LearningRule
 from ..environment.optimizer import Optimizer
@@ -34,6 +35,9 @@ class Term[X, Y]:
 
     def learn(self, opt: Optimizer) -> "Term[X, Y]":
         return Learn(opt, self)
+
+    def borrow(self, borrowed: Borrowed) -> "Term[X, Y]":
+        return Borrow(borrowed, self)
 
     def gradient(self, learning_rule: LearningRule[X, Y]) -> "Term[X, Y]":
         return Gradient(learning_rule, self)
@@ -98,6 +102,12 @@ class Batch[X, Y](Term[X, Y]):
 @dataclass(frozen=True)
 class Learn[X, Y](Term[X, Y]):
     opt: Optimizer
+    body: Term[X, Y]
+
+
+@dataclass(frozen=True)
+class Borrow[X, Y](Term[X, Y]):
+    borrowed: Borrowed
     body: Term[X, Y]
 
 

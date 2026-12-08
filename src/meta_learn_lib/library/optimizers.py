@@ -13,14 +13,13 @@ from ..category.lens import Lens, wiring
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
 from ..category.writer import Writer, pure
-from ..choices.clips import Clip, clip_transform
 from ..choices.initializers import Init, initializer
 from ..choices.momenta import Momentum, momentum_step
 from ..choices.starters import Start, starter
 from ..environment.env import HP, Env, Log, Par, St
 from ..environment.optimizer import Optimizer
-from ..environment.origin import Origin, both
-from ..environment.record import over_keys, recordwise, restrict_keys, without_keys
+from ..environment.origin import Origin
+from ..environment.record import over_keys, recordwise, restrict_keys
 from ..lib_types import PRNG, SCALAR
 
 
@@ -130,14 +129,6 @@ def projected(opt: Optimizer, low: float, high: float) -> Optimizer:
     return replace(opt, reparam=ParaLens(project >> opt.reparam.arrow, opt.reparam.monoid))
 
 
-def scaled(opt: Optimizer, factor: float) -> Optimizer:
-    def backward(dp: Par) -> Par:
-        return jax.tree.map(lambda g: factor * g, eqx.filter(dp, eqx.is_inexact_array))
-
-    scale = wiring(Proxy[Log](), lambda p: p, backward)
-    return replace(opt, reparam=ParaLens(opt.reparam.arrow >> scale, opt.reparam.monoid))
-
-
 def sign_scaled(opt: Optimizer) -> Optimizer:
     def run(p: Par) -> Writer[Log, tuple[Par, Callable[[Par], Writer[Log, Par]]]]:
         weights = eqx.filter(p, eqx.is_inexact_array)
@@ -151,36 +142,11 @@ def sign_scaled(opt: Optimizer) -> Optimizer:
     return replace(opt, reparam=ParaLens(opt.reparam.arrow >> Lens(run), opt.reparam.monoid))
 
 
-def clipped(opt: Optimizer, kind: Clip, memory: str) -> Optimizer:
-    transform = clip_transform(kind)
-    without_memory = without_keys(frozenset({memory}))
-    only_targets = restrict_keys(opt.targets)
+def storing(trained: tuple[frozenset[str], Start], optstate: str) -> Optimizer:
+    def returned(theta: Par, updates: optax.Updates) -> Par:
+        return jax.tree.map(lambda held, came_back: came_back, theta, updates)
 
-    @do()
-    def run(hyperparameters_and_state: tuple[HP, Par]):
-        h, z = hyperparameters_and_state
-        p, update = yield from opt.reparam.arrow.run((h, without_memory(z)))
-
-        @do()
-        def backward(dp: Par):
-            gradient, static = eqx.partition(dp, eqx.is_inexact_array)
-            updates, next_memory = transform.update(gradient, z.optstates[memory])
-            clipped_gradient = eqx.combine(eqx.filter(updates, eqx.is_inexact_array), static)
-            grad_hyperparameters, next_state = yield from update(clipped_gradient)
-            return pure(Proxy[Log](), (grad_hyperparameters, Env.optstates[memory].set(next_state, next_memory)))
-
-        return pure(Proxy[Log](), (p, backward))
-
-    def start_memory(p: Par, key: Callable[[str], PRNG]) -> St:
-        weights = eqx.filter(only_targets(p), eqx.is_inexact_array)
-        return Env(optstates=pmap({memory: transform.init(weights)}))
-
-    return replace(
-        opt,
-        reparam=ParaLens(Lens(run), opt.reparam.monoid),
-        state=opt.state | {memory},
-        origin=both(opt.origin, Origin(lambda key: Env(), start_memory)),
-    )
+    return optimizer(lambda h: optax.identity(), returned, trained, optstate, recordwise(), lambda key: Env())
 
 
 def sgd(

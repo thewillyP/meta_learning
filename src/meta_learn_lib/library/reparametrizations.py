@@ -1,3 +1,4 @@
+from typing import Callable
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -6,9 +7,11 @@ from pyrsistent import pmap
 from ..backend.autodiff import R
 from ..category import lens
 from ..category.lib_types import Proxy
+from ..category.writer import Writer, pure
+from ..choices.clips import Clip, clip_transform
 from ..choices.parametrizations import Parametrization, parametrization
 from ..environment.env import Env, Log, Par
-from ..environment.record import over_keys, recordwise
+from ..environment.record import over_keys, recordwise, restrict_keys, without_keys
 from ..environment.reparametrization import Reparametrization
 
 
@@ -19,6 +22,42 @@ def elementwise(names: frozenset[str], kind: Parametrization) -> Reparametrizati
         recordwise(),
         over_keys(names, lambda entry: jax.tree.map(inverse, entry)),
     )
+
+
+def gradient_scale(names: frozenset[str], factor: float) -> Reparametrization:
+    only_named = restrict_keys(names)
+    without_named = without_keys(names)
+    merge = recordwise().mappend
+
+    def backward(dp: Par) -> Par:
+        gradient, static = eqx.partition(only_named(dp), eqx.is_inexact_array)
+        scaled_gradient = eqx.combine(jax.tree.map(lambda g: factor * g, gradient), static)
+        return merge(without_named(dp), scaled_gradient)
+
+    return Reparametrization(lens.wiring(Proxy[Log](), lambda p: p, backward), recordwise(), lambda p: p)
+
+
+def gradient_clip(names: frozenset[str], kind: Clip, memory: str) -> Reparametrization:
+    transform = clip_transform(kind)
+    only_named = restrict_keys(names)
+    without_named = without_keys(names)
+    merge = recordwise().mappend
+
+    def run(q: Par) -> Writer[Log, tuple[Par, Callable[[Par], Writer[Log, Par]]]]:
+        def backward(dp: Par) -> Writer[Log, Par]:
+            gradient, static = eqx.partition(only_named(dp), eqx.is_inexact_array)
+            updates, next_memory = transform.update(gradient, q.optstates[memory])
+            clipped_gradient = eqx.combine(eqx.filter(updates, eqx.is_inexact_array), static)
+            passed_on = merge(without_named(dp), clipped_gradient)
+            return pure(Proxy[Log](), Env.optstates[memory].set(passed_on, next_memory))
+
+        return pure(Proxy[Log](), (q, backward))
+
+    def seed(p: Env) -> Env:
+        weights = eqx.filter(only_named(p), eqx.is_inexact_array)
+        return Env.optstates[memory].set(p, transform.init(weights))
+
+    return Reparametrization(lens.Lens(run), recordwise(), seed)
 
 
 def broadcast(names: frozenset[str], shape: tuple[int, ...]) -> Reparametrization:

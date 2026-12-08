@@ -13,7 +13,7 @@ def fed[Y](
     shape: tuple[int, ...],
     token: tuple[str, Init, Start],
 ) -> Term[tuple[()], Y]:
-    return copy() >> (recall(shape, token) @ inputs) >> concat() >> inner
+    return paired(recall(shape, token), inputs) >> concat() >> inner
 
 
 def teacher_forcing[Y](

@@ -2,7 +2,7 @@ import itertools
 import math
 import operator
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 import grain
@@ -14,29 +14,15 @@ from ..environment.env import Env
 from ..environment.layout import Axis, Layout, Mapped, extent
 from ..lib_types import DATA
 from ..utility.util import fold_in
+from .pools import Pool, number_of_examples, read
 
 
 @dataclass(frozen=True)
 class Feed:
-    pool: Mapping[str, np.ndarray]
+    pool: Pool
     prefix: str
     shuffle: bool
     padding: Mapping[str, float]
-
-
-def number_of_examples(pool: Mapping[str, np.ndarray]) -> int:
-    return len(next(iter(pool.values())))
-
-
-def pool_of[Example](examples: grain.MapDataset[Example], names: tuple[str, ...]) -> dict[str, np.ndarray]:
-    everything = cast(Sequence[np.ndarray], examples.batch(len(examples))[0])
-    return dict(zip(names, everything))
-
-
-def split(pool: Mapping[str, np.ndarray], sizes: tuple[int, ...], seed: int) -> tuple[dict[str, np.ndarray], ...]:
-    order = np.random.default_rng(seed).permutation(number_of_examples(pool))
-    parts = np.split(order, tuple(itertools.accumulate(sizes)))[: len(sizes)]
-    return tuple({field: examples[part] for field, examples in pool.items()} for part in parts)
 
 
 def draw_axes(asked: Layout, examples: np.ndarray) -> tuple[Axis, ...]:
@@ -68,11 +54,12 @@ def one_pass(
 
 def calls_with_axes(
     feed: Feed,
+    arrays: Mapping[str, np.ndarray],
     asked: Mapping[str, Layout],
     axes: tuple[Axis, ...],
     seed: int,
 ) -> grain.IterDataset[dict[str, np.ndarray]]:
-    pool = {field: feed.pool[field] for field in asked}
+    pool = {field: arrays[field] for field in asked}
     batch = examples_per_batch(axes)
     examples_per_call = math.prod(extent(axis) for axis in axes)
     whole_pool = grain.MapDataset.source([pool])
@@ -93,21 +80,28 @@ def calls_with_axes(
 def calls_of_feed(
     layouts: Mapping[str, Layout],
     feed: Feed,
+    root: str,
     seed: int,
 ) -> list[grain.IterDataset[dict[str, np.ndarray]]]:
-    asked = {field: layouts[feed.prefix + field] for field in feed.pool if feed.prefix + field in layouts}
-    axes = {field: draw_axes(found, feed.pool[field]) for field, found in asked.items()}
-    return [
-        calls_with_axes(feed, {field: found for field, found in asked.items() if axes[field] == drawn}, drawn, seed)
-        for drawn in set(axes.values())
-    ]
+    arrays = read(feed.pool, root)
+    asked = {field: layouts[feed.prefix + field] for field in arrays if feed.prefix + field in layouts}
+    axes = {field: draw_axes(found, arrays[field]) for field, found in asked.items()}
+    groups = {
+        drawn: {field: found for field, found in asked.items() if axes[field] == drawn} for drawn in set(axes.values())
+    }
+    return [calls_with_axes(feed, arrays, fields, drawn, seed) for drawn, fields in groups.items()]
 
 
-def dataloader(layouts: Mapping[str, Layout], feeds: tuple[Feed, ...], seed: int) -> grain.IterDataset[Env]:
+def dataloader(
+    layouts: Mapping[str, Layout],
+    feeds: tuple[Feed, ...],
+    root: str,
+    seed: int,
+) -> grain.IterDataset[Env]:
     streams = [
         stream
         for feed in feeds
-        for stream in calls_of_feed(layouts, feed, fold_in(seed, zlib.crc32(feed.prefix.encode())))
+        for stream in calls_of_feed(layouts, feed, root, fold_in(seed, zlib.crc32(feed.prefix.encode())))
     ]
     side_by_side = cast(
         grain.IterDataset[tuple[dict[str, np.ndarray], ...]],

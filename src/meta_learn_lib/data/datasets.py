@@ -9,8 +9,6 @@ import torchvision
 from PIL import Image
 from plum import dispatch
 
-from .feed import pool_of
-
 
 @dataclass(frozen=True)
 class Pixels: ...
@@ -83,26 +81,26 @@ def pixel_function(kind: Pixels) -> Callable[[torch.Tensor], torch.Tensor]:
 
 
 @overload
-def cut(kind: Whole, images: np.ndarray) -> np.ndarray:
-    return images
+def cut(kind: Whole, image: np.ndarray) -> np.ndarray:
+    return image
 
 
 @overload
-def cut(kind: Patches, images: np.ndarray) -> np.ndarray:
-    count, channels, _, width = images.shape
-    rows = images.reshape(count, channels, -1, kind.height, width)
-    grid = rows.reshape(*rows.shape[:4], -1, kind.width)
-    reading_order = grid.transpose(0, 2, 4, 1, 3, 5)
-    return reading_order.reshape(count, -1, channels, kind.height, kind.width)
+def cut(kind: Patches, image: np.ndarray) -> np.ndarray:
+    channels, _, width = image.shape
+    rows = image.reshape(channels, -1, kind.height, width)
+    grid = rows.reshape(*rows.shape[:3], -1, kind.width)
+    reading_order = grid.transpose(1, 3, 0, 2, 4)
+    return reading_order.reshape(-1, channels, kind.height, kind.width)
 
 
 @overload
-def cut(kind: Cut, images: np.ndarray) -> np.ndarray:
+def cut(kind: Cut, image: np.ndarray) -> np.ndarray:
     raise TypeError(f"no cut for {type(kind).__name__}")
 
 
 @dispatch
-def cut(kind: Cut, images: np.ndarray) -> np.ndarray:
+def cut(kind: Cut, image: np.ndarray) -> np.ndarray:
     raise TypeError(f"no cut for {type(kind).__name__}")
 
 
@@ -115,22 +113,19 @@ def with_spurious_pixel(example: tuple[Image.Image, int]) -> tuple[Image.Image, 
 
 
 @overload
-def load(kind: Mnist, root: str, names: tuple[str, str]) -> dict[str, np.ndarray]:
-    image_name, label_name = names
+def load(kind: Mnist, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarray]]:
     files = torchvision.datasets.MNIST(root=root, train=kind.train, download=True)
     examples = grain.MapDataset.source(files)
     marked = examples.map(with_spurious_pixel) if kind.spurious_pixel else examples
     to_pixels = torchvision.transforms.Compose([torchvision.transforms.ToTensor(), pixel_function(kind.pixels)])
-    ready = marked.map(lambda example: (to_pixels(example[0]), example[1]))
-    pool = pool_of(examples=ready, names=names)
-    return {image_name: cut(kind.cut, pool[image_name]), label_name: pool[label_name]}
+    return marked.map(lambda example: (cut(kind.cut, to_pixels(example[0]).numpy()), np.asarray(example[1])))
 
 
 @overload
-def load(kind: Dataset, root: str, names: tuple[str, str]) -> dict[str, np.ndarray]:
+def load(kind: Dataset, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarray]]:
     raise TypeError(f"no loader for {type(kind).__name__}")
 
 
 @dispatch
-def load(kind: Dataset, root: str, names: tuple[str, str]) -> dict[str, np.ndarray]:
+def load(kind: Dataset, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarray]]:
     raise TypeError(f"no loader for {type(kind).__name__}")

@@ -1,4 +1,6 @@
 import math
+from collections.abc import Mapping
+from dataclasses import replace
 
 import jax
 
@@ -9,6 +11,10 @@ from .choices.norms import GroupNorm, NoNorm
 from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
+from .data.constants import MNIST_MEAN, MNIST_STD
+from .data.datasets import Mnist, Normalize, Patches, Whole
+from .data.feed import Feed
+from .data.pools import Examples, Part, Pool, Split
 from .language.term import Term
 from .library.feedback import memory_scan
 from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source
@@ -51,6 +57,40 @@ def held_out_pass[X, Y](
             names=own,
             prefix=prefix,
         )
+    )
+
+
+def train_validation_test(
+    train_and_validation: Pool,
+    test: Pool,
+    sizes: tuple[int, int],
+    seed: int,
+    padding: Mapping[str, float],
+) -> tuple[Feed, ...]:
+    cut_in_two = Split(
+        of=train_and_validation,
+        sizes=sizes,
+        seed=seed,
+    )
+    return (
+        Feed(
+            pool=Part(split=cut_in_two, number=0),
+            prefix="train_",
+            shuffle=True,
+            padding=padding,
+        ),
+        Feed(
+            pool=Part(split=cut_in_two, number=1),
+            prefix="val_",
+            shuffle=True,
+            padding=padding,
+        ),
+        Feed(
+            pool=test,
+            prefix="test_",
+            shuffle=True,
+            padding=padding,
+        ),
     )
 
 
@@ -199,6 +239,19 @@ rnn32_meta = projected(
     high=math.inf,
 )
 oho_rnn32 = (rnn32_tested >> drop() >> rnn32_tracked >> rnn32_held_out >> seed()).learn(rnn32_meta)
+rnn32_train_data = Mnist(
+    train=True,
+    pixels=Normalize(mean=MNIST_MEAN, std=MNIST_STD),
+    cut=Patches(height=1, width=RNN32_COLUMNS),
+    spurious_pixel=False,
+)
+rnn32_feeds = train_validation_test(
+    train_and_validation=Examples(dataset=rnn32_train_data, names=("x", "tgt")),
+    test=Examples(dataset=replace(rnn32_train_data, train=False), names=("x", "tgt")),
+    sizes=(50_000, 10_000),
+    seed=1,
+    padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
+)
 
 VAE_LATENT = 2
 VAE_TRAIN_BATCH = 1000
@@ -351,6 +404,19 @@ vae_tested = held_out_pass(
     prefix="test_",
 )
 vae_baseline = vae_tested >> drop() >> vae_train_step >> vae_held_out >> drop()
+vae_train_data = Mnist(
+    train=True,
+    pixels=Normalize(mean=MNIST_MEAN, std=MNIST_STD),
+    cut=Whole(),
+    spurious_pixel=False,
+)
+vae_feeds = train_validation_test(
+    train_and_validation=Examples(dataset=vae_train_data, names=("image", "label")),
+    test=Examples(dataset=replace(vae_train_data, train=False), names=("image", "label")),
+    sizes=(50_000, 10_000),
+    seed=1,
+    padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
+)
 
 MEMSCAN_PIXELS = 28 * 28
 MEMSCAN_SLOTS = 32
@@ -463,3 +529,16 @@ memscan_tested = held_out_pass(
     prefix="test_",
 )
 memscan_tiny = memscan_tested >> drop() >> memscan_train_step >> memscan_held_out >> drop()
+memscan_train_data = Mnist(
+    train=True,
+    pixels=Normalize(mean=MNIST_MEAN, std=MNIST_STD),
+    cut=Whole(),
+    spurious_pixel=False,
+)
+memscan_feeds = train_validation_test(
+    train_and_validation=Examples(dataset=memscan_train_data, names=("x", "tgt")),
+    test=Examples(dataset=replace(memscan_train_data, train=False), names=("x", "tgt")),
+    sizes=(50_000, 10_000),
+    seed=1,
+    padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
+)

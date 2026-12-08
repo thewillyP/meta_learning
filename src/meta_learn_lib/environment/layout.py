@@ -18,3 +18,11 @@ type Axis = Scanned | Mapped
 class Layout:
     shape: tuple[int, ...]
     axes: tuple[Axis, ...]
+
+
+def extent(axis: Axis) -> int:
+    match axis:
+        case Scanned(length):
+            return length
+        case Mapped(size):
+            return size

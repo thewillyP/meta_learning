@@ -1,68 +1,291 @@
 import math
 
-from .choices.activations import Tanh
+import jax
+
+from .choices.activations import Relu, Tanh, activation
 from .choices.clips import HardClip
 from .choices.initializers import Constant, LecunNormal, Zeros
-from .choices.norms import NoNorm
+from .choices.norms import GroupNorm, NoNorm
+from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Stored
-from .library.layers import bias, linear, rnn, source
+from .language.term import Term
+from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, norm, rnn, source
 from .library.learning_rules import rtrl
-from .library.losses import cross_entropy_with_integer_labels, masked_mean
+from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
 from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
-from .library.wiring import drop, last, log, seed
+from .library.wiring import add, copy, drop, halves, last, log, reshape, seed
+from .utility.util import prefixed
 
-ROWS = 28
-COLUMNS = 28
-CLASSES = 10
-HIDDEN = 32
-TRAIN_BATCH = 100
-VALIDATION_BATCH = 100
-TEST_BATCH = 100
 LABEL_MASK = -1.0
-WEIGHTS = frozenset({"W", "U", "b", "V", "c"})
+UNLABELED_MASK = -100.0
 
-cell = rnn(COLUMNS, HIDDEN, Tanh(), "W", "U", "b", ("ln", NoNorm()), ("alpha", Constant(1.0)), ("h", Zeros(), Stored()))
-readout = linear(HIDDEN, CLASSES, ("V", LecunNormal())) >> bias((CLASSES,), ("c", Zeros()))
-logits = (source("x") >> cell).scan(frozenset({"x"}), ROWS) >> last() >> readout
-per_example = logits >> cross_entropy_with_integer_labels("tgt", LABEL_MASK, PerExample())
-on_training = per_example.batch(frozenset({"x", "tgt", "h"}), TRAIN_BATCH) >> masked_mean() >> log("train_loss")
-validation_example = per_example.rename((("x", "val_x"), ("tgt", "val_tgt"), ("h", "val_h")))
-validation_batch = validation_example.batch(frozenset({"val_x", "val_tgt", "val_h"}), VALIDATION_BATCH)
-on_validation = validation_batch >> masked_mean() >> log("val_loss")
-test_example = per_example.rename((("x", "test_x"), ("tgt", "test_tgt"), ("h", "test_h")))
-test_batch = test_example.batch(frozenset({"test_x", "test_tgt", "test_h"}), TEST_BATCH)
-on_test = test_batch >> masked_mean() >> log("test_loss")
 
-inner = sgd((WEIGHTS, Fresh()), ("lr", Constant(0.001)), ("wd", Constant(0.00001)), ("mom", Constant(0.0)), "opt")
-train_step = (on_training.reparam(gradient_clip(WEIGHTS, HardClip(1.0), "clip")) >> seed()).learn(inner)
-tracked = train_step.gradient(rtrl(frozenset({"lr"}), inner.state, "influence_of_lr")).reset(frozenset({"h"}), "resets")
-held_out = validation(
-    on_validation.reparam(gradient_clip(WEIGHTS, HardClip(1.0), "val_clip")),
-    (WEIGHTS, Fresh()),
-    frozenset({"val_h"}),
-    "val_resets",
+def batched_loss[X, Y](
+    example: Term[X, Y],
+    mapped: frozenset[str],
+    size: int,
+    reduce: Term[Y, jax.Array],
+    prefix: str,
+) -> Term[X, jax.Array]:
+    return (example.batch(to_map=mapped, size=size) >> reduce >> log("loss")).rename(
+        prefixed(
+            names=mapped | {"loss"},
+            prefix=prefix,
+        )
+    )
+
+
+RNN32_ROWS = 28
+RNN32_COLUMNS = 28
+RNN32_CLASSES = 10
+RNN32_HIDDEN = 32
+RNN32_TRAIN_BATCH = 100
+RNN32_VALIDATION_BATCH = 100
+RNN32_TEST_BATCH = 100
+RNN32_WEIGHTS = frozenset({"W", "U", "b", "V", "c"})
+RNN32_MAPPED = frozenset({"x", "tgt", "h"})
+
+rnn32_cell = rnn(
+    n_in=RNN32_COLUMNS,
+    n=RNN32_HIDDEN,
+    act=Tanh(),
+    w_rec="W",
+    w_in="U",
+    offset="b",
+    normalization=("ln", NoNorm()),
+    time_constant=("alpha", Constant(1.0)),
+    hidden=("h", Zeros(), Stored()),
 )
-tested = validation(
-    on_test,
-    (WEIGHTS, Fresh()),
-    frozenset({"test_h"}),
-    "test_resets",
+rnn32_readout = linear(
+    n_in=RNN32_HIDDEN,
+    n=RNN32_CLASSES,
+    weights=("V", LecunNormal()),
+) >> bias(
+    shape=(RNN32_CLASSES,),
+    offset=("c", Zeros()),
 )
-meta = projected(
-    adam(
-        (frozenset({"lr"}), Fresh()),
-        ("meta_lr", Constant(0.0001)),
-        ("meta_wd", Constant(0.0)),
-        ("meta_mom", Constant(0.95)),
-        0.9999,
-        1e-8,
-        0.0,
-        "meta_opt",
+rnn32_logits = (source("x") >> rnn32_cell).scan(to_scan=frozenset({"x"}), length=RNN32_ROWS) >> last() >> rnn32_readout
+rnn32_example = rnn32_logits >> cross_entropy_with_integer_labels(
+    target="tgt",
+    mask_value=LABEL_MASK,
+    reduction=PerExample(),
+)
+rnn32_training = batched_loss(
+    example=rnn32_example,
+    mapped=RNN32_MAPPED,
+    size=RNN32_TRAIN_BATCH,
+    reduce=masked_mean(),
+    prefix="train_",
+)
+rnn32_validation = batched_loss(
+    example=rnn32_example,
+    mapped=RNN32_MAPPED,
+    size=RNN32_VALIDATION_BATCH,
+    reduce=masked_mean(),
+    prefix="val_",
+)
+rnn32_test = batched_loss(
+    example=rnn32_example,
+    mapped=RNN32_MAPPED,
+    size=RNN32_TEST_BATCH,
+    reduce=masked_mean(),
+    prefix="test_",
+)
+rnn32_inner = sgd(
+    trained=(RNN32_WEIGHTS, Fresh()),
+    learning_rate=("lr", Constant(0.001)),
+    weight_decay=("wd", Constant(0.00001)),
+    momentum=("mom", Constant(0.0)),
+    optstate="opt",
+)
+rnn32_train_step = (
+    rnn32_training.reparam(
+        gradient_clip(
+            names=RNN32_WEIGHTS,
+            kind=HardClip(1.0),
+            memory="train_clip",
+        )
+    )
+    >> seed()
+).learn(rnn32_inner)
+rnn32_tracked = rnn32_train_step.gradient(
+    rtrl(
+        targets=frozenset({"lr"}),
+        states=rnn32_inner.state,
+        influence="influence_of_lr",
+    )
+).reset(
+    to_reset=frozenset({"train_h"}),
+    prng="train_resets",
+)
+rnn32_held_out = validation(
+    body=rnn32_validation.reparam(
+        gradient_clip(
+            names=RNN32_WEIGHTS,
+            kind=HardClip(1.0),
+            memory="val_clip",
+        )
     ),
-    0.0,
-    math.inf,
+    trained=(RNN32_WEIGHTS, Fresh()),
+    to_reset=frozenset({"val_h"}),
+    prng="val_resets",
 )
-oho_rnn32 = (tested >> drop() >> tracked >> held_out >> seed()).learn(meta)
+rnn32_tested = validation(
+    body=rnn32_test,
+    trained=(RNN32_WEIGHTS, Fresh()),
+    to_reset=frozenset({"test_h"}),
+    prng="test_resets",
+)
+rnn32_meta = projected(
+    opt=adam(
+        trained=(frozenset({"lr"}), Fresh()),
+        learning_rate=("meta_lr", Constant(0.0001)),
+        weight_decay=("meta_wd", Constant(0.0)),
+        momentum=("meta_mom", Constant(0.95)),
+        b2=0.9999,
+        eps=1e-8,
+        eps_root=0.0,
+        optstate="meta_opt",
+    ),
+    low=0.0,
+    high=math.inf,
+)
+oho_rnn32 = (rnn32_tested >> drop() >> rnn32_tracked >> rnn32_held_out >> seed()).learn(rnn32_meta)
+
+VAE_LATENT = 2
+VAE_TRAIN_BATCH = 1000
+VAE_VALIDATION_BATCH = 1000
+VAE_TEST_BATCH = 1000
+VAE_MAPPED = frozenset({"image", "noise"})
+VAE_WEIGHTS = frozenset(
+    {
+        "encoder_conv1",
+        "encoder_norm1",
+        "encoder_conv2",
+        "encoder_norm2",
+        "encoder_conv3",
+        "encoder_norm3",
+        "encoder_out",
+        "encoder_out_bias",
+        "decoder_proj",
+        "decoder_proj_bias",
+        "decoder_convT1",
+        "decoder_norm1",
+        "decoder_convT2",
+        "decoder_norm2",
+        "decoder_convT3",
+    }
+)
+
+vae_encoder = (
+    conv2d(c_in=1, c_out=32, kernel_size=3, stride=2, padding=1, use_bias=True, weights="encoder_conv1")
+    >> norm(n=32, layer=("encoder_norm1", GroupNorm(groups=8, epsilon=1e-5, channelwise_affine=True)))
+    >> activation(Relu())
+    >> conv2d(c_in=32, c_out=64, kernel_size=3, stride=2, padding=1, use_bias=True, weights="encoder_conv2")
+    >> norm(n=64, layer=("encoder_norm2", GroupNorm(groups=16, epsilon=1e-5, channelwise_affine=True)))
+    >> activation(Relu())
+    >> conv2d(c_in=64, c_out=128, kernel_size=3, stride=2, padding=1, use_bias=True, weights="encoder_conv3")
+    >> norm(n=128, layer=("encoder_norm3", GroupNorm(groups=32, epsilon=1e-5, channelwise_affine=True)))
+    >> activation(Relu())
+    >> reshape((-1,))
+    >> linear(n_in=128 * 4 * 4, n=2 * VAE_LATENT, weights=("encoder_out", LecunNormal()))
+    >> bias(shape=(2 * VAE_LATENT,), offset=("encoder_out_bias", Zeros()))
+)
+vae_decoder = (
+    linear(n_in=VAE_LATENT, n=128 * 4 * 4, weights=("decoder_proj", LecunNormal()))
+    >> bias(shape=(128 * 4 * 4,), offset=("decoder_proj_bias", Zeros()))
+    >> reshape((128, 4, 4))
+    >> conv_transpose2d(
+        c_in=128,
+        c_out=64,
+        kernel_size=3,
+        stride=2,
+        padding=1,
+        output_padding=0,
+        use_bias=True,
+        weights="decoder_convT1",
+    )
+    >> norm(n=64, layer=("decoder_norm1", GroupNorm(groups=16, epsilon=1e-5, channelwise_affine=True)))
+    >> activation(Relu())
+    >> conv_transpose2d(
+        c_in=64,
+        c_out=32,
+        kernel_size=3,
+        stride=2,
+        padding=1,
+        output_padding=1,
+        use_bias=True,
+        weights="decoder_convT2",
+    )
+    >> norm(n=32, layer=("decoder_norm2", GroupNorm(groups=8, epsilon=1e-5, channelwise_affine=True)))
+    >> activation(Relu())
+    >> conv_transpose2d(
+        c_in=32,
+        c_out=1,
+        kernel_size=3,
+        stride=2,
+        padding=1,
+        output_padding=1,
+        use_bias=True,
+        weights="decoder_convT3",
+    )
+)
+vae_reconstruction = (
+    gaussian_sample("noise")
+    >> vae_decoder
+    >> squared_error(target="image", mask_value=UNLABELED_MASK, reduction=PerExample())
+)
+vae_divergence = kl_gaussian(
+    prior=GaussianPrior(mu=0.0, log_var=0.0),
+    weight=("beta", Constant(1.0)),
+    target="image",
+    mask_value=UNLABELED_MASK,
+    reduction=PerExample(),
+)
+vae_example = source("image") >> vae_encoder >> halves() >> copy() >> (vae_reconstruction @ vae_divergence)
+vae_elbo = (masked_mean() @ masked_mean()) >> add()
+vae_training = batched_loss(
+    example=vae_example,
+    mapped=VAE_MAPPED,
+    size=VAE_TRAIN_BATCH,
+    reduce=vae_elbo,
+    prefix="train_",
+)
+vae_validation = batched_loss(
+    example=vae_example,
+    mapped=VAE_MAPPED,
+    size=VAE_VALIDATION_BATCH,
+    reduce=vae_elbo,
+    prefix="val_",
+)
+vae_test = batched_loss(
+    example=vae_example,
+    mapped=VAE_MAPPED,
+    size=VAE_TEST_BATCH,
+    reduce=vae_elbo,
+    prefix="test_",
+)
+vae_learner = sgd(
+    trained=(VAE_WEIGHTS, Fresh()),
+    learning_rate=("lr", Constant(0.0003)),
+    weight_decay=("wd", Constant(0.0)),
+    momentum=("mom", Constant(0.0)),
+    optstate="opt",
+)
+vae_train_step = (vae_training >> seed()).learn(vae_learner)
+vae_held_out = validation(
+    body=vae_validation,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=frozenset[str](),
+    prng="val_resets",
+)
+vae_tested = validation(
+    body=vae_test,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=frozenset[str](),
+    prng="test_resets",
+)
+vae_baseline = vae_tested >> drop() >> vae_train_step >> vae_held_out >> drop()

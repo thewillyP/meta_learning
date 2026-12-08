@@ -56,6 +56,10 @@ def by_name(key: PRNG) -> Callable[[str], PRNG]:
     return lambda name: PRNG(jax.random.fold_in(key, zlib.crc32(name.encode())))
 
 
+def prefixed(names: frozenset[str], prefix: str) -> tuple[tuple[str, str], ...]:
+    return tuple((name, prefix + name) for name in sorted(names))
+
+
 def filter_scan[S, X, Y](
     step: Callable[[S, X], tuple[S, Y]],
     initial: S,

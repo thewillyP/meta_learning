@@ -24,12 +24,14 @@ from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, halves, identity, last, log, paired, reshape, seed
+from .runner.logs import Hdf5Log
 from .runner.run import Experiment
 from .utility.util import prefixed
 
 LABEL_MASK = -1.0
 UNLABELED_MASK = -100.0
 DATA_ROOT = "/scratch/wlp9800/datasets/data"
+LOG_ROOT = "/scratch/wlp9800/offline_logs"
 
 
 def batched_loss[X, Y](
@@ -266,6 +268,9 @@ OHO_RNN32 = Experiment(
     prefetch_buffer_size=2,
     must_stay_finite=frozenset({"train_loss"}),
     checkpoint_every=25,
+    log_every=1,
+    log_title="train",
+    logs=(Hdf5Log(directory=LOG_ROOT),),
 )
 
 VAE_LATENT = 2
@@ -444,6 +449,9 @@ VAE_BASELINE = Experiment(
     prefetch_buffer_size=2,
     must_stay_finite=frozenset({"train_loss"}),
     checkpoint_every=100,
+    log_every=1,
+    log_title="vae_baseline",
+    logs=(Hdf5Log(directory=LOG_ROOT),),
 )
 
 MEMSCAN_PIXELS = 28 * 28
@@ -582,4 +590,7 @@ MEMSCAN_TINY = Experiment(
     prefetch_buffer_size=2,
     must_stay_finite=frozenset({"train_loss"}),
     checkpoint_every=0,
+    log_every=1,
+    log_title="no_oho",
+    logs=(Hdf5Log(directory=LOG_ROOT),),
 )

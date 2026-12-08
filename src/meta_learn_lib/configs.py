@@ -10,7 +10,8 @@ from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Stored
 from .language.term import Term
-from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, norm, rnn, source
+from .library.feedback import memory_scan
+from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source
 from .library.learning_rules import rtrl
 from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
 from .library.optimizers import adam, projected, sgd
@@ -289,3 +290,108 @@ vae_tested = validation(
     prng="test_resets",
 )
 vae_baseline = vae_tested >> drop() >> vae_train_step >> vae_held_out >> drop()
+
+MEMSCAN_PIXELS = 28 * 28
+MEMSCAN_SLOTS = 32
+MEMSCAN_CELL = 8
+MEMSCAN_CLASSES = 10
+MEMSCAN_TRAIN_BATCH = 100
+MEMSCAN_VALIDATION_BATCH = 100
+MEMSCAN_TEST_BATCH = 100
+MEMSCAN_WEIGHTS = frozenset({"lstm", "V", "c"})
+MEMSCAN_MAPPED = frozenset({"x", "tgt", "h", "cell", "M"})
+
+memscan_lstm = lstm(
+    n_in=MEMSCAN_PIXELS + MEMSCAN_CELL,
+    n=MEMSCAN_CELL,
+    use_bias=True,
+    weights="lstm",
+    time_constant=("alpha", Constant(1.0)),
+    hidden=("h", Zeros(), Stored()),
+    memory=("cell", Zeros(), Stored()),
+)
+memscan_memory = memory_scan(
+    inner=memscan_lstm,
+    inputs=source("x"),
+    slots=MEMSCAN_SLOTS,
+    cell_shape=(MEMSCAN_CELL,),
+    memory=("M", Zeros(), Stored()),
+)
+memscan_readout = linear(
+    n_in=MEMSCAN_CELL,
+    n=MEMSCAN_CLASSES,
+    weights=("V", LecunNormal()),
+) >> bias(
+    shape=(MEMSCAN_CLASSES,),
+    offset=("c", Zeros()),
+)
+memscan_example = (
+    memscan_memory
+    >> memscan_readout
+    >> cross_entropy_with_integer_labels(
+        target="tgt",
+        mask_value=LABEL_MASK,
+        reduction=PerExample(),
+    )
+)
+memscan_training = batched_loss(
+    example=memscan_example,
+    mapped=MEMSCAN_MAPPED,
+    size=MEMSCAN_TRAIN_BATCH,
+    reduce=masked_mean(),
+    prefix="train_",
+)
+memscan_validation = batched_loss(
+    example=memscan_example,
+    mapped=MEMSCAN_MAPPED,
+    size=MEMSCAN_VALIDATION_BATCH,
+    reduce=masked_mean(),
+    prefix="val_",
+)
+memscan_test = batched_loss(
+    example=memscan_example,
+    mapped=MEMSCAN_MAPPED,
+    size=MEMSCAN_TEST_BATCH,
+    reduce=masked_mean(),
+    prefix="test_",
+)
+memscan_learner = adam(
+    trained=(MEMSCAN_WEIGHTS, Fresh()),
+    learning_rate=("lr", Constant(0.001)),
+    weight_decay=("wd", Constant(0.00001)),
+    momentum=("mom", Constant(0.9)),
+    b2=0.999,
+    eps=1e-8,
+    eps_root=0.0,
+    optstate="opt",
+)
+memscan_train_step = (
+    (
+        memscan_training.reparam(
+            gradient_clip(
+                names=MEMSCAN_WEIGHTS,
+                kind=HardClip(1.0),
+                memory="train_clip",
+            )
+        )
+        >> seed()
+    )
+    .learn(memscan_learner)
+    .reset(
+        to_reset=frozenset({"train_h", "train_cell", "train_M"}),
+        prng="train_resets",
+    )
+)
+memscan_held_out = validation(
+    body=memscan_validation,
+    trained=(MEMSCAN_WEIGHTS, Fresh()),
+    to_reset=frozenset({"val_h", "val_cell", "val_M"}),
+    prng="val_resets",
+)
+memscan_tested = validation(
+    body=memscan_test,
+    trained=(MEMSCAN_WEIGHTS, Fresh()),
+    to_reset=frozenset({"test_h", "test_cell", "test_M"}),
+    prng="test_resets",
+)
+memscan_tiny = memscan_tested >> drop() >> memscan_train_step >> memscan_held_out >> drop()

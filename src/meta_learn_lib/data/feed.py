@@ -2,7 +2,7 @@ import itertools
 import math
 import operator
 import zlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 import grain
@@ -26,6 +26,15 @@ class Feed:
 
 def number_of_examples(pool: Mapping[str, np.ndarray]) -> int:
     return len(next(iter(pool.values())))
+
+
+def pool_of(
+    source: grain.sources.RandomAccessDataSource[Sequence[object]],
+    names: tuple[str, ...],
+) -> dict[str, np.ndarray]:
+    examples = grain.MapDataset.source(source)
+    everything = cast(Sequence[np.ndarray], examples.batch(len(examples))[0])
+    return dict(zip(names, everything))
 
 
 def split(pool: Mapping[str, np.ndarray], sizes: tuple[int, ...], seed: int) -> tuple[dict[str, np.ndarray], ...]:

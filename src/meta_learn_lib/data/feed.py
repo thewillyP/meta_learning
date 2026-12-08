@@ -28,11 +28,7 @@ def number_of_examples(pool: Mapping[str, np.ndarray]) -> int:
     return len(next(iter(pool.values())))
 
 
-def pool_of(
-    source: grain.sources.RandomAccessDataSource[Sequence[object]],
-    names: tuple[str, ...],
-) -> dict[str, np.ndarray]:
-    examples = grain.MapDataset.source(source)
+def pool_of[Example](examples: grain.MapDataset[Example], names: tuple[str, ...]) -> dict[str, np.ndarray]:
     everything = cast(Sequence[np.ndarray], examples.batch(len(examples))[0])
     return dict(zip(names, everything))
 

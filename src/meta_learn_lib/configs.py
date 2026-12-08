@@ -89,8 +89,9 @@ rnn32_logits = (
     (
         source(
             name="x",
-            shape=(RNN32_COLUMNS,),
+            shape=(1, 1, RNN32_COLUMNS),
         )
+        >> reshape((RNN32_COLUMNS,))
         >> rnn32_cell
     ).scan(
         to_scan=frozenset({"x"}),
@@ -374,7 +375,7 @@ memscan_lstm = lstm(
 )
 memscan_memory = memory_scan(
     inner=memscan_lstm,
-    inputs=source(name="x", shape=(MEMSCAN_PIXELS,)),
+    inputs=source(name="x", shape=(1, 28, 28)) >> reshape((MEMSCAN_PIXELS,)),
     slots=MEMSCAN_SLOTS,
     cell_shape=(MEMSCAN_CELL,),
     memory=("M", Zeros(), Stored()),

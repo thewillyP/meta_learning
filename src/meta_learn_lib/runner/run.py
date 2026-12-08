@@ -7,15 +7,16 @@ import grain
 import jax
 import jax.numpy as jnp
 
-from .data.feed import Feed, dataloader
-from .environment.env import Env
-from .environment.record import fold, recordwise
-from .language.build import build
-from .language.init import init_and_start
-from .language.layout import layout
-from .language.term import Term
-from .lib_types import PRNG
-from .utility.util import fold_in
+from ..data.feed import Feed, dataloader
+from ..environment.env import Env
+from ..environment.record import fold, recordwise
+from ..language.build import build
+from ..language.init import init_and_start
+from ..language.layout import layout
+from ..language.term import Term
+from ..lib_types import PRNG
+from ..utility.util import fold_in
+from .checkpoints import Checkpoint, Checkpoints, latest, save
 
 
 @dataclass(frozen=True)
@@ -30,9 +31,10 @@ class Experiment[Y]:
     loader_seed: int
     prefetch_buffer_size: int
     must_stay_finite: frozenset[str]
+    checkpoint_every: int
 
 
-def run[Y](experiment: Experiment[Y]) -> tuple[Env, tuple[Env, ...]]:
+def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints) -> tuple[Env, tuple[Env, ...]]:
     parameter_seed = fold_in(experiment.global_seed, zlib.crc32(b"parameters"), experiment.parameter_seed)
     whole = experiment.program.scan(to_scan=frozenset(layout(experiment.program)), length=experiment.steps_per_call)
     parameters, start_state = init_and_start(whole, PRNG(jax.random.key(parameter_seed)))
@@ -56,18 +58,27 @@ def run[Y](experiment: Experiment[Y]) -> tuple[Env, tuple[Env, ...]]:
         (next_state, _), _ = result.value
         return next_state, fold(result.log)
 
+    fresh = Checkpoint(state=start_state, loader_position=stream.get_state(), calls_done=0)
+    begin = latest(checkpoints, fresh)
+    stream.set_state(begin.loader_position)
+    if begin.calls_done > 0:
+        print(f"Resumed from checkpoint at call {begin.calls_done}.")
+
     first_data = next(stream)
     jitted = eqx.filter_jit(one_call, donate="all-except-first")
-    compiled: Callable[[Env, Env, Env], tuple[Env, Env]] = jitted.lower(parameters, start_state, first_data).compile()
+    compiled: Callable[[Env, Env, Env], tuple[Env, Env]] = jitted.lower(parameters, begin.state, first_data).compile()
 
-    state = start_state
+    state = begin.state
     logs_per_call: list[Env] = []
-    for data in itertools.islice(itertools.chain([first_data], stream), experiment.calls):
+    remaining = itertools.islice(itertools.chain([first_data], stream), experiment.calls - begin.calls_done)
+    for calls_done, data in enumerate(remaining, start=begin.calls_done + 1):
         state, logs = compiled(parameters, state, data)
         logs_per_call.append(logs)
         if not all(bool(jnp.all(jnp.isfinite(logs.arrays[name]))) for name in experiment.must_stay_finite):
             watched = sorted(experiment.must_stay_finite)
-            print(f"[abort] non-finite value in {watched} at call {len(logs_per_call)}; stopping.")
+            print(f"[abort] non-finite value in {watched} at call {calls_done}; stopping.")
             break
+        if experiment.checkpoint_every > 0 and calls_done % experiment.checkpoint_every == 0:
+            save(checkpoints, Checkpoint(state=state, loader_position=stream.get_state(), calls_done=calls_done))
     stream.close()
     return state, tuple(logs_per_call)

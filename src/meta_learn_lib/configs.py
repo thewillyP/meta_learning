@@ -24,7 +24,7 @@ from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, halves, identity, last, log, paired, reshape, seed
-from .run import Experiment
+from .runner.run import Experiment
 from .utility.util import prefixed
 
 LABEL_MASK = -1.0
@@ -265,6 +265,7 @@ OHO_RNN32 = Experiment(
     loader_seed=1,
     prefetch_buffer_size=2,
     must_stay_finite=frozenset({"train_loss"}),
+    checkpoint_every=25,
 )
 
 VAE_LATENT = 2
@@ -442,6 +443,7 @@ VAE_BASELINE = Experiment(
     loader_seed=1,
     prefetch_buffer_size=2,
     must_stay_finite=frozenset({"train_loss"}),
+    checkpoint_every=100,
 )
 
 MEMSCAN_PIXELS = 28 * 28
@@ -579,4 +581,5 @@ MEMSCAN_TINY = Experiment(
     loader_seed=1,
     prefetch_buffer_size=2,
     must_stay_finite=frozenset({"train_loss"}),
+    checkpoint_every=0,
 )

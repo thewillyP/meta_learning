@@ -6,7 +6,7 @@ from ..backend.autodiff import R, logged
 from ..category import lens
 from ..category.lib_types import Proxy, Unit
 from ..environment.env import Env
-from ..language.term import Lift
+from ..language.term import Lift, Term
 
 
 def identity[X]() -> Lift[X, X]:
@@ -19,6 +19,10 @@ def drop[X]() -> Lift[X, Unit]:
 
 def copy[X]() -> Lift[X, tuple[X, X]]:
     return Lift(autodiff.copy(Proxy[tuple[X, X]]()))
+
+
+def paired[X, Y, Z](main: Term[X, Y], other: Term[Unit, Z]) -> Term[X, tuple[Y, Z]]:
+    return copy() >> (main @ (drop() >> other))
 
 
 def fst[X, Z]() -> Lift[tuple[X, Z], X]:

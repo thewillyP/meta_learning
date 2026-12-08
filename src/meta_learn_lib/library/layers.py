@@ -14,16 +14,13 @@ from ..choices.starters import Start, no_state, starter
 from ..environment.env import Env, Log, Par, St
 from ..environment.origin import Origin, both
 from ..environment.record import restrict_keys
-from ..language.term import Cell, Lift, Term
+from ..language.term import Cell, Lift, Source, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
 from .wiring import fst
 
 
-def source(name: str) -> Cell[tuple[()], jax.Array]:
-    def step(p: Par, s: St, _: tuple[()]) -> Writer[Log, tuple[St, jax.Array]]:
-        return pure(Proxy[Log](), (s, p.data[name]))
-
-    return Cell(step, no_state(lambda key: Env()))
+def source(name: str, shape: tuple[int, ...]) -> Source:
+    return Source(name, shape)
 
 
 def linear_module(n_in: int, n: int, kind: Init, key: PRNG) -> eqx.nn.Linear:

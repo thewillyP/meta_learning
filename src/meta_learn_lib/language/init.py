@@ -10,7 +10,7 @@ from ..environment.env import Env, Par, St
 from ..environment.record import keep_left, relabel, restrict_keys, swap_name, without_keys
 from ..lib_types import PRNG
 from ..utility.util import by_name
-from .term import Batch, Borrow, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
+from .term import Batch, Borrow, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Source, Tensor, Term, Then
 
 
 def outer_key[X, Y](t: Rename[X, Y], key: Callable[[str], PRNG]) -> Callable[[str], PRNG]:
@@ -26,7 +26,7 @@ def init[X, Y](t: Cell[X, Y], key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def init[X, Y](t: Lift[X, Y], key: Callable[[str], PRNG]) -> Env:
+def init[X, Y](t: Lift[X, Y] | Source, key: Callable[[str], PRNG]) -> Env:
     return Env()
 
 
@@ -117,7 +117,7 @@ def start[X, Y](t: Cell[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def start[X, Y](t: Lift[X, Y], p: Env, key: Callable[[str], PRNG]) -> Env:
+def start[X, Y](t: Lift[X, Y] | Source, p: Env, key: Callable[[str], PRNG]) -> Env:
     return Env()
 
 

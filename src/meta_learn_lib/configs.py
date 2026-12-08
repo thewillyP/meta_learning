@@ -85,7 +85,20 @@ rnn32_readout = linear(
     shape=(RNN32_CLASSES,),
     offset=("c", Zeros()),
 )
-rnn32_logits = (source("x") >> rnn32_cell).scan(to_scan=frozenset({"x"}), length=RNN32_ROWS) >> last() >> rnn32_readout
+rnn32_logits = (
+    (
+        source(
+            name="x",
+            shape=(RNN32_COLUMNS,),
+        )
+        >> rnn32_cell
+    ).scan(
+        to_scan=frozenset({"x"}),
+        length=RNN32_ROWS,
+    )
+    >> last()
+    >> rnn32_readout
+)
 rnn32_example = rnn32_logits >> cross_entropy_with_integer_labels(
     target="tgt",
     mask_value=LABEL_MASK,
@@ -276,7 +289,13 @@ vae_divergence = kl_gaussian(
     mask_value=UNLABELED_MASK,
     reduction=PerExample(),
 )
-vae_example = source("image") >> vae_encoder >> halves() >> copy() >> (vae_reconstruction @ vae_divergence)
+vae_example = (
+    source(name="image", shape=(1, 28, 28))
+    >> vae_encoder
+    >> halves()
+    >> copy()
+    >> (vae_reconstruction @ vae_divergence)
+)
 vae_elbo = (masked_mean() @ masked_mean()) >> add()
 vae_training = batched_loss(
     example=vae_example,
@@ -354,7 +373,7 @@ memscan_lstm = lstm(
 )
 memscan_memory = memory_scan(
     inner=memscan_lstm,
-    inputs=source("x"),
+    inputs=source(name="x", shape=(MEMSCAN_PIXELS,)),
     slots=MEMSCAN_SLOTS,
     cell_shape=(MEMSCAN_CELL,),
     memory=("M", Zeros(), Stored()),

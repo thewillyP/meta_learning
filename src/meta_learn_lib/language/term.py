@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Callable
+import jax
 
 from ..category.lens import Lens
 from ..category.writer import Writer
@@ -52,6 +53,12 @@ class Cell[X, Y](Term[X, Y]):
 @dataclass(frozen=True)
 class Lift[X, Y](Term[X, Y]):
     lens: Lens[Log, X, X, Y, Y]
+
+
+@dataclass(frozen=True)
+class Source(Term[tuple[()], jax.Array]):
+    name: str
+    shape: tuple[int, ...]
 
 
 @dataclass(frozen=True)

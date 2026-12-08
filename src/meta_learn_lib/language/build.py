@@ -1,15 +1,17 @@
 from typing import overload
+import jax
 from plum import dispatch
 
 from ..backend.autodiff import mealy_autodiff
 from ..backend.combinators import batch, borrow, learn, reset, scan
 from ..category.lib_types import Proxy
 from ..category.mealy import Mealy, lift
+from ..category.writer import Writer, pure
 from ..environment.env import Env
 from ..environment.record import recordwise, rename
 from ..utility.util import by_name
 from .init import start
-from .term import Batch, Borrow, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Tensor, Term, Then
+from .term import Batch, Borrow, Cell, Gradient, Learn, Lift, Rename, Reparam, Reset, Scan, Source, Tensor, Term, Then
 
 
 @overload
@@ -20,6 +22,14 @@ def build[X, Y](t: Cell[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 @overload
 def build[X, Y](t: Lift[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
     return lift(Proxy[tuple[Env, Env]](), t.lens, recordwise())
+
+
+@overload
+def build(t: Source) -> Mealy[Env, Env, Env, Env, Env, tuple[()], tuple[()], jax.Array, jax.Array]:
+    def step(p: Env, s: Env, x: tuple[()]) -> Writer[Env, tuple[Env, jax.Array]]:
+        return pure(Proxy[Env](), (s, p.data[t.name]))
+
+    return mealy_autodiff(step, recordwise())
 
 
 @overload

@@ -31,12 +31,7 @@ def init[X, Y](t: Lift[X, Y] | Source, key: Callable[[str], PRNG]) -> Env:
 
 
 @overload
-def init[X, Y, Z](t: Then[X, Y, Z], key: Callable[[str], PRNG]) -> Env:
-    return keep_left(init(t.f, key), init(t.g, key))
-
-
-@overload
-def init[X, Y, U, V](t: Tensor[X, Y, U, V], key: Callable[[str], PRNG]) -> Env:
+def init[X, Y, Z, U, V](t: Then[X, Y, Z] | Tensor[X, Y, U, V], key: Callable[[str], PRNG]) -> Env:
     return keep_left(init(t.f, key), init(t.g, key))
 
 
@@ -122,12 +117,7 @@ def start[X, Y](t: Lift[X, Y] | Source, p: Env, key: Callable[[str], PRNG]) -> E
 
 
 @overload
-def start[X, Y, Z](t: Then[X, Y, Z], p: Env, key: Callable[[str], PRNG]) -> Env:
-    return keep_left(start(t.f, p, key), start(t.g, p, key))
-
-
-@overload
-def start[X, Y, U, V](t: Tensor[X, Y, U, V], p: Env, key: Callable[[str], PRNG]) -> Env:
+def start[X, Y, Z, U, V](t: Then[X, Y, Z] | Tensor[X, Y, U, V], p: Env, key: Callable[[str], PRNG]) -> Env:
     return keep_left(start(t.f, p, key), start(t.g, p, key))
 
 

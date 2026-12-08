@@ -8,7 +8,7 @@ from .choices.initializers import Constant, LecunNormal, Zeros
 from .choices.norms import GroupNorm, NoNorm
 from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
-from .choices.starters import Fresh, Stored
+from .choices.starters import Fresh, Start, Stored
 from .language.term import Term
 from .library.feedback import memory_scan
 from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source
@@ -29,11 +29,26 @@ def batched_loss[X, Y](
     mapped: frozenset[str],
     size: int,
     reduce: Term[Y, jax.Array],
-    prefix: str,
 ) -> Term[X, jax.Array]:
-    return (example.batch(to_map=mapped, size=size) >> reduce >> log("loss")).rename(
+    return example.batch(to_map=mapped, size=size) >> reduce >> log("loss")
+
+
+def held_out_pass[X, Y](
+    body: Term[X, Y],
+    trained: tuple[frozenset[str], Start],
+    to_reset: frozenset[str],
+    prng: str,
+    own: frozenset[str],
+    prefix: str,
+) -> Term[X, Y]:
+    return validation(
+        body=body,
+        trained=trained,
+        to_reset=to_reset,
+        prng=prng,
+    ).rename(
         prefixed(
-            names=mapped | {"loss"},
+            names=own,
             prefix=prefix,
         )
     )
@@ -48,6 +63,8 @@ RNN32_VALIDATION_BATCH = 100
 RNN32_TEST_BATCH = 100
 RNN32_WEIGHTS = frozenset({"W", "U", "b", "V", "c"})
 RNN32_MAPPED = frozenset({"x", "tgt", "h"})
+RNN32_CARRIED = frozenset({"h"})
+RNN32_OWN = RNN32_MAPPED | {"loss", "resets", "clip"}
 
 rnn32_cell = rnn(
     n_in=RNN32_COLUMNS,
@@ -79,21 +96,18 @@ rnn32_training = batched_loss(
     mapped=RNN32_MAPPED,
     size=RNN32_TRAIN_BATCH,
     reduce=masked_mean(),
-    prefix="train_",
 )
 rnn32_validation = batched_loss(
     example=rnn32_example,
     mapped=RNN32_MAPPED,
     size=RNN32_VALIDATION_BATCH,
     reduce=masked_mean(),
-    prefix="val_",
 )
 rnn32_test = batched_loss(
     example=rnn32_example,
     mapped=RNN32_MAPPED,
     size=RNN32_TEST_BATCH,
     reduce=masked_mean(),
-    prefix="test_",
 )
 rnn32_inner = sgd(
     trained=(RNN32_WEIGHTS, Fresh()),
@@ -107,38 +121,51 @@ rnn32_train_step = (
         gradient_clip(
             names=RNN32_WEIGHTS,
             kind=HardClip(1.0),
-            memory="train_clip",
+            memory="clip",
         )
     )
     >> seed()
 ).learn(rnn32_inner)
-rnn32_tracked = rnn32_train_step.gradient(
-    rtrl(
-        targets=frozenset({"lr"}),
-        states=rnn32_inner.state,
-        influence="influence_of_lr",
+rnn32_tracked = (
+    rnn32_train_step.gradient(
+        rtrl(
+            targets=frozenset({"lr"}),
+            states=rnn32_inner.state,
+            influence="influence_of_lr",
+        )
     )
-).reset(
-    to_reset=frozenset({"train_h"}),
-    prng="train_resets",
+    .reset(
+        to_reset=RNN32_CARRIED,
+        prng="resets",
+    )
+    .rename(
+        prefixed(
+            names=RNN32_OWN,
+            prefix="train_",
+        )
+    )
 )
-rnn32_held_out = validation(
+rnn32_held_out = held_out_pass(
     body=rnn32_validation.reparam(
         gradient_clip(
             names=RNN32_WEIGHTS,
             kind=HardClip(1.0),
-            memory="val_clip",
+            memory="clip",
         )
     ),
     trained=(RNN32_WEIGHTS, Fresh()),
-    to_reset=frozenset({"val_h"}),
-    prng="val_resets",
+    to_reset=RNN32_CARRIED,
+    prng="resets",
+    own=RNN32_OWN,
+    prefix="val_",
 )
-rnn32_tested = validation(
+rnn32_tested = held_out_pass(
     body=rnn32_test,
     trained=(RNN32_WEIGHTS, Fresh()),
-    to_reset=frozenset({"test_h"}),
-    prng="test_resets",
+    to_reset=RNN32_CARRIED,
+    prng="resets",
+    own=RNN32_OWN,
+    prefix="test_",
 )
 rnn32_meta = projected(
     opt=adam(
@@ -162,6 +189,8 @@ VAE_TRAIN_BATCH = 1000
 VAE_VALIDATION_BATCH = 1000
 VAE_TEST_BATCH = 1000
 VAE_MAPPED = frozenset({"image", "noise"})
+VAE_CARRIED = frozenset[str]()
+VAE_OWN = VAE_MAPPED | {"loss", "resets"}
 VAE_WEIGHTS = frozenset(
     {
         "encoder_conv1",
@@ -254,21 +283,18 @@ vae_training = batched_loss(
     mapped=VAE_MAPPED,
     size=VAE_TRAIN_BATCH,
     reduce=vae_elbo,
-    prefix="train_",
 )
 vae_validation = batched_loss(
     example=vae_example,
     mapped=VAE_MAPPED,
     size=VAE_VALIDATION_BATCH,
     reduce=vae_elbo,
-    prefix="val_",
 )
 vae_test = batched_loss(
     example=vae_example,
     mapped=VAE_MAPPED,
     size=VAE_TEST_BATCH,
     reduce=vae_elbo,
-    prefix="test_",
 )
 vae_learner = sgd(
     trained=(VAE_WEIGHTS, Fresh()),
@@ -277,18 +303,31 @@ vae_learner = sgd(
     momentum=("mom", Constant(0.0)),
     optstate="opt",
 )
-vae_train_step = (vae_training >> seed()).learn(vae_learner)
-vae_held_out = validation(
+vae_train_step = (
+    (vae_training >> seed())
+    .learn(vae_learner)
+    .rename(
+        prefixed(
+            names=VAE_OWN,
+            prefix="train_",
+        )
+    )
+)
+vae_held_out = held_out_pass(
     body=vae_validation,
     trained=(VAE_WEIGHTS, Fresh()),
-    to_reset=frozenset[str](),
-    prng="val_resets",
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=VAE_OWN,
+    prefix="val_",
 )
-vae_tested = validation(
+vae_tested = held_out_pass(
     body=vae_test,
     trained=(VAE_WEIGHTS, Fresh()),
-    to_reset=frozenset[str](),
-    prng="test_resets",
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=VAE_OWN,
+    prefix="test_",
 )
 vae_baseline = vae_tested >> drop() >> vae_train_step >> vae_held_out >> drop()
 
@@ -301,6 +340,8 @@ MEMSCAN_VALIDATION_BATCH = 100
 MEMSCAN_TEST_BATCH = 100
 MEMSCAN_WEIGHTS = frozenset({"lstm", "V", "c"})
 MEMSCAN_MAPPED = frozenset({"x", "tgt", "h", "cell", "M"})
+MEMSCAN_CARRIED = frozenset({"h", "cell", "M"})
+MEMSCAN_OWN = MEMSCAN_MAPPED | {"loss", "resets", "clip"}
 
 memscan_lstm = lstm(
     n_in=MEMSCAN_PIXELS + MEMSCAN_CELL,
@@ -340,21 +381,18 @@ memscan_training = batched_loss(
     mapped=MEMSCAN_MAPPED,
     size=MEMSCAN_TRAIN_BATCH,
     reduce=masked_mean(),
-    prefix="train_",
 )
 memscan_validation = batched_loss(
     example=memscan_example,
     mapped=MEMSCAN_MAPPED,
     size=MEMSCAN_VALIDATION_BATCH,
     reduce=masked_mean(),
-    prefix="val_",
 )
 memscan_test = batched_loss(
     example=memscan_example,
     mapped=MEMSCAN_MAPPED,
     size=MEMSCAN_TEST_BATCH,
     reduce=masked_mean(),
-    prefix="test_",
 )
 memscan_learner = adam(
     trained=(MEMSCAN_WEIGHTS, Fresh()),
@@ -372,27 +410,37 @@ memscan_train_step = (
             gradient_clip(
                 names=MEMSCAN_WEIGHTS,
                 kind=HardClip(1.0),
-                memory="train_clip",
+                memory="clip",
             )
         )
         >> seed()
     )
     .learn(memscan_learner)
     .reset(
-        to_reset=frozenset({"train_h", "train_cell", "train_M"}),
-        prng="train_resets",
+        to_reset=MEMSCAN_CARRIED,
+        prng="resets",
+    )
+    .rename(
+        prefixed(
+            names=MEMSCAN_OWN,
+            prefix="train_",
+        )
     )
 )
-memscan_held_out = validation(
+memscan_held_out = held_out_pass(
     body=memscan_validation,
     trained=(MEMSCAN_WEIGHTS, Fresh()),
-    to_reset=frozenset({"val_h", "val_cell", "val_M"}),
-    prng="val_resets",
+    to_reset=MEMSCAN_CARRIED,
+    prng="resets",
+    own=MEMSCAN_OWN,
+    prefix="val_",
 )
-memscan_tested = validation(
+memscan_tested = held_out_pass(
     body=memscan_test,
     trained=(MEMSCAN_WEIGHTS, Fresh()),
-    to_reset=frozenset({"test_h", "test_cell", "test_M"}),
-    prng="test_resets",
+    to_reset=MEMSCAN_CARRIED,
+    prng="resets",
+    own=MEMSCAN_OWN,
+    prefix="test_",
 )
 memscan_tiny = memscan_tested >> drop() >> memscan_train_step >> memscan_held_out >> drop()

@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import overload
 import numpy as np
@@ -8,7 +9,8 @@ from plum import dispatch
 
 from ..data.datasets import Pixels, inverse_pixel_function
 from ..environment.env import Env
-from .logs import Logging, Picture, height_width_channels
+from .disentanglement import Metric, score
+from .logs import Logging, Picture, Scalars, height_width_channels
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,14 @@ class LabelledGridReporter(Reporter):
     row_label: str
     column_label: str
     pixels: Pixels
+
+
+@dataclass(frozen=True)
+class DisentanglementReporter(Reporter):
+    title: str
+    points: str
+    factors: str
+    metrics: Mapping[str, Metric]
 
 
 def for_display(images: np.ndarray, pixels: Pixels) -> np.ndarray:
@@ -143,6 +153,20 @@ def report(kind: LabelledGridReporter, logs: Env, iteration: int, logging: Loggi
         figure.supylabel(kind.row_label)
         series = "/".join((kind.images, *map(str, place)))
         logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
+
+
+@overload
+def report(kind: DisentanglementReporter, logs: Env, iteration: int, logging: Logging) -> None:
+    logged_points = np.asarray(logs.arrays[kind.points])
+    logged_factors = np.asarray(logs.arrays[kind.factors])
+    for place in np.ndindex(logged_points.shape[:-2]):
+        latent_means = logged_points[place]
+        factors = logged_factors[place].reshape(len(latent_means), -1)
+        values = {
+            "/".join((kind.title, name, *map(str, place))): np.array([score(metric, latent_means, factors)])
+            for name, metric in kind.metrics.items()
+        }
+        logging.scalars(Scalars(iterations=np.array([iteration]), values=values))
 
 
 @overload

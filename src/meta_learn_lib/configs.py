@@ -24,7 +24,14 @@ from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, fst, halves, identity, interpolate, last, log, paired, reshape, seed
 from .runner.logs import Hdf5Log, MatplotlibLog
-from .runner.reports import GridReporter, ImageReporter, LabelledGridReporter, UmapReporter
+from .runner.disentanglement import GaussianTotalCorrelation
+from .runner.reports import (
+    DisentanglementReporter,
+    GridReporter,
+    ImageReporter,
+    LabelledGridReporter,
+    UmapReporter,
+)
 from .runner.run import Experiment, Sampler
 from .utility.util import prefixed
 
@@ -294,6 +301,7 @@ VAE_LATENT_SAMPLES = 512
 VAE_GRID_PER_AXIS = 10
 VAE_INTERPOLATION_PAIRS = 4
 VAE_INTERPOLATION_STEPS = 10
+VAE_DISENTANGLEMENT_SAMPLES = 10_000
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
 VAE_OWN = VAE_MAPPED | {"loss", "resets"}
@@ -502,12 +510,13 @@ vae_prior_sampler = Sampler(
     ),
 )
 vae_latent_mean = vae_encoder >> halves() >> fst()
+vae_labelled_code = paired(
+    main=vae_image >> vae_latent_mean,
+    other=source(name="label", shape=()),
+)
 vae_latent_points = held_out_pass(
     body=(
-        paired(
-            main=vae_image >> vae_latent_mean,
-            other=source(name="label", shape=()),
-        ).batch(
+        vae_labelled_code.batch(
             to_map=frozenset({"image", "label"}),
             size=VAE_LATENT_SAMPLES,
         )
@@ -661,6 +670,47 @@ vae_interpolation_sampler = Sampler(
         pixels=vae_train_data.pixels,
     ),
 )
+vae_disentanglement_codes = held_out_pass(
+    body=(
+        vae_labelled_code.batch(
+            to_map=frozenset({"image", "label"}),
+            size=VAE_DISENTANGLEMENT_SAMPLES,
+        )
+        >> (log("prediction") @ log("label"))
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"image", "label", "prediction", "resets"}),
+    prefix="codes_",
+)
+vae_disentanglement_sampler = Sampler(
+    program=vae_disentanglement_codes,
+    feeds=(
+        Feed(
+            pool=Part(
+                split=Split(
+                    of=Examples(dataset=vae_train_data, names=("image", "label")),
+                    sizes=(VAE_DISENTANGLEMENT_SAMPLES,),
+                    seed=42,
+                ),
+                number=0,
+            ),
+            prefix="codes_",
+            shuffle=False,
+            padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=DisentanglementReporter(
+        title="disentanglement",
+        points="codes_prediction",
+        factors="codes_label",
+        metrics={"tc": GaussianTotalCorrelation()},
+    ),
+)
 VAE_BASELINE = Experiment(
     program=vae_baseline,
     feeds=(vae_train_feed, vae_validation_feed, vae_test_feed),
@@ -679,7 +729,13 @@ VAE_BASELINE = Experiment(
         Hdf5Log(directory=LOG_ROOT),
         MatplotlibLog(directory=LOG_ROOT),
     ),
-    samplers=(vae_prior_sampler, vae_latent_sampler, vae_grid_sampler, vae_interpolation_sampler),
+    samplers=(
+        vae_prior_sampler,
+        vae_latent_sampler,
+        vae_grid_sampler,
+        vae_interpolation_sampler,
+        vae_disentanglement_sampler,
+    ),
 )
 VAE_BASELINE_EVALUATION = replace(
     VAE_BASELINE,

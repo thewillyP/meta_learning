@@ -95,7 +95,7 @@ def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints, logging: Logging
     with contextlib.closing(results):
         for reached, logs in results:
             first_step = (reached.calls_done - 1) * experiment.steps_per_call
-            logging.write(table_of(logs, first_step, experiment.log_every))
+            logging.scalars(table_of(logs, first_step, experiment.log_every))
             if not all(bool(jnp.all(jnp.isfinite(logs.arrays[name]))) for name in experiment.must_stay_finite):
                 watched = sorted(experiment.must_stay_finite)
                 print(f"[abort] non-finite value in {watched} at call {reached.calls_done}; stopping.")
@@ -110,14 +110,18 @@ def evaluate[Y](experiment: Experiment[Y], trained: Env, logging: Logging) -> Sc
     tables: list[Scalars] = []
     per_step = under("eval/", logging)
 
-    def write(table: Scalars) -> None:
+    def keep_and_pass_on(table: Scalars) -> None:
         tables.append(table)
-        per_step.write(table)
+        per_step.scalars(table)
 
-    run(experiment, StartingFrom(state=trained), Logging(write=write, flush=logging.flush))
+    run(
+        experiment,
+        StartingFrom(state=trained),
+        Logging(scalars=keep_and_pass_on, picture=per_step.picture, flush=logging.flush),
+    )
     means = Scalars(
         iterations=tables[-1].iterations[-1:],
         values={label: np.array([np.nanmean([table.values[label] for table in tables])]) for label in tables[0].values},
     )
-    under("eval_accumulated/", logging).write(means)
+    under("eval_accumulated/", logging).scalars(means)
     return means

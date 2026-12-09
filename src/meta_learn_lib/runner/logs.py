@@ -9,6 +9,7 @@ from typing import cast, overload
 
 import h5py
 import numpy as np
+from matplotlib.figure import Figure
 from plum import dispatch
 
 from ..environment.env import Env
@@ -21,8 +22,23 @@ class Scalars:
 
 
 @dataclass(frozen=True)
+class Picture:
+    title: str
+    series: str
+    iteration: int
+    pixels: np.ndarray
+
+
+@dataclass(frozen=True)
+class Sink:
+    scalars: Callable[[Scalars], None]
+    picture: Callable[[Picture], None]
+
+
+@dataclass(frozen=True)
 class Logging:
-    write: Callable[[Scalars], None]
+    scalars: Callable[[Scalars], None]
+    picture: Callable[[Picture], None]
     flush: Callable[[], None]
 
 
@@ -44,6 +60,11 @@ class Hdf5Log(LogTo):
     directory: str
 
 
+@dataclass(frozen=True)
+class MatplotlibLog(LogTo):
+    directory: str
+
+
 def series_of(name: str, logged: np.ndarray) -> dict[str, np.ndarray]:
     per_step = logged.reshape(logged.shape[0], -1).astype(np.float64)
     places = tuple(np.ndindex(logged.shape[1:]))
@@ -59,17 +80,21 @@ def table_of(logs: Env, first_step: int, log_every: int) -> Scalars:
     return Scalars(iterations=iterations[kept], values={label: column[kept] for label, column in series.items()})
 
 
+def no_pictures(picture: Picture) -> None:
+    return None
+
+
 @contextlib.contextmanager
-def console_sink(title: str) -> Generator[Callable[[Scalars], None]]:
+def console_sink(title: str) -> Generator[Sink]:
     def write(table: Scalars) -> None:
         means = ", ".join(f"{label} {np.nanmean(column):.6g}" for label, column in table.values.items())
         print(f"[{title}] step {table.iterations[-1]}: {means}")
 
-    yield write
+    yield Sink(scalars=write, picture=no_pictures)
 
 
 @contextlib.contextmanager
-def sqlite_sink(directory: str, run_id: str, title: str) -> Generator[Callable[[Scalars], None]]:
+def sqlite_sink(directory: str, run_id: str, title: str) -> Generator[Sink]:
     os.makedirs(directory, exist_ok=True)
     database = os.path.join(directory, f"metrics_{run_id}.sqlite")
     connection = sqlite3.connect(database, check_same_thread=False, isolation_level=None)
@@ -117,13 +142,13 @@ def sqlite_sink(directory: str, run_id: str, title: str) -> Generator[Callable[[
         connection.execute("COMMIT")
 
     try:
-        yield write
+        yield Sink(scalars=write, picture=no_pictures)
     finally:
         connection.close()
 
 
 @contextlib.contextmanager
-def hdf5_sink(directory: str, run_id: str, title: str) -> Generator[Callable[[Scalars], None]]:
+def hdf5_sink(directory: str, run_id: str, title: str) -> Generator[Sink]:
     os.makedirs(directory, exist_ok=True)
     file = h5py.File(os.path.join(directory, f"metrics_{run_id}.h5"), "a")
     file.attrs["task_id"] = run_id
@@ -154,45 +179,97 @@ def hdf5_sink(directory: str, run_id: str, title: str) -> Generator[Callable[[Sc
         file.flush()
 
     try:
-        yield write
+        yield Sink(scalars=write, picture=no_pictures)
     finally:
         file.close()
 
 
+def height_width_channels(pixels: np.ndarray) -> np.ndarray:
+    channels_last = np.transpose(pixels, (1, 2, 0)) if pixels.ndim == 3 and pixels.shape[0] in (1, 3) else pixels
+    return channels_last.squeeze(2) if channels_last.ndim == 3 and channels_last.shape[2] == 1 else channels_last
+
+
+@contextlib.contextmanager
+def matplotlib_sink(directory: str) -> Generator[Sink]:
+    os.makedirs(directory, exist_ok=True)
+    curves: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+
+    def file_for(*parts: str | int) -> str:
+        return os.path.join(directory, "_".join(str(part).replace("/", "_") for part in parts) + ".png")
+
+    def save(picture: Picture) -> None:
+        image = height_width_channels(picture.pixels)
+        figure = Figure()
+        axes = figure.subplots()
+        axes.imshow(image, cmap="gray" if image.ndim == 2 else None)
+        axes.set_title(f"{picture.title} - {picture.series}")
+        axes.axis("off")
+        figure.savefig(file_for(picture.title, picture.series, picture.iteration), dpi=150, bbox_inches="tight")
+
+    def keep(table: Scalars) -> None:
+        for label, column in table.values.items():
+            curves.setdefault(label, []).append((table.iterations, column))
+
+    try:
+        yield Sink(scalars=keep, picture=save)
+    finally:
+        for label, pieces in curves.items():
+            figure = Figure(figsize=(10, 6))
+            axes = figure.subplots()
+            axes.plot(
+                np.concatenate([iterations for iterations, _ in pieces]),
+                np.concatenate([column for _, column in pieces]),
+                linewidth=1,
+            )
+            axes.set_xlabel("Iteration")
+            axes.set_ylabel("Value")
+            axes.set_title(label)
+            axes.grid(True, alpha=0.3)
+            figure.savefig(file_for(label), dpi=150, bbox_inches="tight")
+
+
 @overload
-def opened(kind: ConsoleLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: ConsoleLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Sink]:
     return console_sink(title)
 
 
 @overload
-def opened(kind: SqliteLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: SqliteLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Sink]:
     return sqlite_sink(kind.directory, run_id, title)
 
 
 @overload
-def opened(kind: Hdf5Log, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: Hdf5Log, run_id: str, title: str) -> contextlib.AbstractContextManager[Sink]:
     return hdf5_sink(kind.directory, run_id, title)
 
 
 @overload
-def opened(kind: LogTo, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: MatplotlibLog, run_id: str, title: str) -> contextlib.AbstractContextManager[Sink]:
+    return matplotlib_sink(os.path.join(kind.directory, f"images_{run_id}"))
+
+
+@overload
+def opened(kind: LogTo, run_id: str, title: str) -> contextlib.AbstractContextManager[Sink]:
     raise TypeError(f"no way to log to {type(kind).__name__}")
 
 
 @dispatch
-def opened(kind: LogTo, run_id: str, title: str) -> contextlib.AbstractContextManager[Callable[[Scalars], None]]:
+def opened(kind: LogTo, run_id: str, title: str) -> contextlib.AbstractContextManager[Sink]:
     raise TypeError(f"no way to log to {type(kind).__name__}")
 
 
 def under(prefix: str, logging: Logging) -> Logging:
-    def write(table: Scalars) -> None:
-        logging.write(replace(table, values={prefix + label: column for label, column in table.values.items()}))
+    def scalars(table: Scalars) -> None:
+        logging.scalars(replace(table, values={prefix + label: column for label, column in table.values.items()}))
 
-    return Logging(write=write, flush=logging.flush)
+    def picture(image: Picture) -> None:
+        logging.picture(replace(image, series=prefix + image.series))
+
+    return Logging(scalars=scalars, picture=picture, flush=logging.flush)
 
 
 @contextlib.contextmanager
-def in_background(write: Callable[[Scalars], None]) -> Generator[Logging]:
+def in_background(sink: Sink) -> Generator[Logging]:
     with ThreadPoolExecutor(max_workers=1) as worker:
         waiting: list[Future[None]] = []
 
@@ -200,7 +277,11 @@ def in_background(write: Callable[[Scalars], None]) -> Generator[Logging]:
             while waiting:
                 waiting.pop(0).result()
 
-        yield Logging(write=lambda table: waiting.append(worker.submit(write, table)), flush=flush)
+        yield Logging(
+            scalars=lambda table: waiting.append(worker.submit(sink.scalars, table)),
+            picture=lambda image: waiting.append(worker.submit(sink.picture, image)),
+            flush=flush,
+        )
         flush()
 
 
@@ -209,10 +290,14 @@ def logging_to(kinds: tuple[LogTo, ...], run_id: str, title: str) -> Generator[L
     with contextlib.ExitStack() as stack:
         sinks = [stack.enter_context(opened(kind, run_id, title)) for kind in kinds]
 
-        def write_to_all(table: Scalars) -> None:
+        def scalars_to_all(table: Scalars) -> None:
             if len(table.iterations) > 0:
                 for sink in sinks:
-                    sink(table)
+                    sink.scalars(table)
 
-        with in_background(write_to_all) as logging:
+        def picture_to_all(image: Picture) -> None:
+            for sink in sinks:
+                sink.picture(image)
+
+        with in_background(Sink(scalars=scalars_to_all, picture=picture_to_all)) as logging:
             yield logging

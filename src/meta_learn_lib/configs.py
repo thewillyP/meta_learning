@@ -1,7 +1,6 @@
 import math
 from collections.abc import Mapping
 from dataclasses import replace
-
 import jax
 
 from .choices.activations import Relu, Tanh, activation
@@ -23,9 +22,9 @@ from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, mask
 from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
-from .library.wiring import add, copy, drop, fst, halves, identity, last, log, paired, reshape, seed
+from .library.wiring import add, copy, drop, fst, halves, identity, interpolate, last, log, paired, reshape, seed
 from .runner.logs import Hdf5Log, MatplotlibLog
-from .runner.reports import ImageReporter, LabelledGridReporter, UmapReporter
+from .runner.reports import GridReporter, ImageReporter, LabelledGridReporter, UmapReporter
 from .runner.run import Experiment, Sampler
 from .utility.util import prefixed
 
@@ -293,6 +292,8 @@ VAE_TEST_BATCH = 1000
 VAE_PRIOR_SAMPLES = 8
 VAE_LATENT_SAMPLES = 512
 VAE_GRID_PER_AXIS = 10
+VAE_INTERPOLATION_PAIRS = 4
+VAE_INTERPOLATION_STEPS = 10
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
 VAE_OWN = VAE_MAPPED | {"loss", "resets"}
@@ -500,10 +501,11 @@ vae_prior_sampler = Sampler(
         pixels=vae_train_data.pixels,
     ),
 )
+vae_latent_mean = vae_encoder >> halves() >> fst()
 vae_latent_points = held_out_pass(
     body=(
         paired(
-            main=vae_image >> vae_encoder >> halves() >> fst(),
+            main=vae_image >> vae_latent_mean,
             other=source(name="label", shape=()),
         ).batch(
             to_map=frozenset({"image", "label"}),
@@ -593,6 +595,72 @@ vae_grid_sampler = Sampler(
         pixels=vae_train_data.pixels,
     ),
 )
+vae_interpolation = held_out_pass(
+    body=(
+        (
+            paired(
+                main=(vae_image >> vae_latent_mean).rename(
+                    prefixed(
+                        names=frozenset({"image"}),
+                        prefix="from_",
+                    )
+                ),
+                other=(vae_image >> vae_latent_mean).rename(
+                    prefixed(
+                        names=frozenset({"image"}),
+                        prefix="to_",
+                    )
+                ),
+            )
+            >> interpolate(steps=VAE_INTERPOLATION_STEPS)
+            >> vae_decoder.batch(
+                to_map=frozenset(),
+                size=VAE_INTERPOLATION_STEPS,
+            )
+        ).batch(
+            to_map=frozenset({"from_image", "to_image"}),
+            size=VAE_INTERPOLATION_PAIRS,
+        )
+        >> log("prediction")
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"from_image", "to_image", "prediction", "resets"}),
+    prefix="interp_",
+)
+vae_interpolation_ends = Split(
+    of=Examples(dataset=vae_train_data, names=("image", "label")),
+    sizes=(VAE_INTERPOLATION_PAIRS, VAE_INTERPOLATION_PAIRS),
+    seed=42,
+)
+vae_interpolation_sampler = Sampler(
+    program=vae_interpolation,
+    feeds=(
+        Feed(
+            pool=Part(split=vae_interpolation_ends, number=0),
+            prefix="interp_from_",
+            shuffle=False,
+            padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
+        ),
+        Feed(
+            pool=Part(split=vae_interpolation_ends, number=1),
+            prefix="interp_to_",
+            shuffle=False,
+            padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=GridReporter(
+        title="vae_interp",
+        images="interp_prediction",
+        rows=1,
+        columns=VAE_INTERPOLATION_STEPS,
+        pixels=vae_train_data.pixels,
+    ),
+)
 VAE_BASELINE = Experiment(
     program=vae_baseline,
     feeds=(vae_train_feed, vae_validation_feed, vae_test_feed),
@@ -611,7 +679,7 @@ VAE_BASELINE = Experiment(
         Hdf5Log(directory=LOG_ROOT),
         MatplotlibLog(directory=LOG_ROOT),
     ),
-    samplers=(vae_prior_sampler, vae_latent_sampler, vae_grid_sampler),
+    samplers=(vae_prior_sampler, vae_latent_sampler, vae_grid_sampler, vae_interpolation_sampler),
 )
 VAE_BASELINE_EVALUATION = replace(
     VAE_BASELINE,

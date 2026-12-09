@@ -53,6 +53,14 @@ def total() -> Lift[jax.Array, jax.Array]:
     return Lift(R(jnp.sum))
 
 
+def interpolate(steps: int) -> Lift[tuple[jax.Array, jax.Array], jax.Array]:
+    def between(ends: tuple[jax.Array, jax.Array]) -> jax.Array:
+        start, end = ends
+        return jax.vmap(lambda weight: (1 - weight) * start + weight * end)(jnp.linspace(0.0, 1.0, steps))
+
+    return Lift(R(between))
+
+
 def halves() -> Lift[jax.Array, tuple[jax.Array, jax.Array]]:
     def split(x: jax.Array) -> tuple[jax.Array, jax.Array]:
         n = x.shape[0] // 2

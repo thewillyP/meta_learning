@@ -53,6 +53,15 @@ class LabelledGridReporter(Reporter):
 
 
 @dataclass(frozen=True)
+class PlotReporter(Reporter):
+    title: str
+    log: str
+    x_label: str
+    y_label: str
+    line_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class DisentanglementReporter(Reporter):
     title: str
     points: str
@@ -152,6 +161,22 @@ def report(kind: LabelledGridReporter, logs: Env, iteration: int, logging: Loggi
         figure.supxlabel(kind.column_label)
         figure.supylabel(kind.row_label)
         series = "/".join((kind.images, *map(str, place)))
+        logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
+
+
+@overload
+def report(kind: PlotReporter, logs: Env, iteration: int, logging: Logging) -> None:
+    logged = np.asarray(logs.arrays[kind.log])
+    for place in np.ndindex(logged.shape[:-2]):
+        figure = Figure(figsize=(8, 4))
+        axes = figure.subplots()
+        for line, name in zip(logged[place].T, kind.line_names, strict=True):
+            axes.plot(line, linewidth=1, label=name)
+        axes.set_xlabel(kind.x_label)
+        axes.set_ylabel(kind.y_label)
+        axes.legend(loc="upper right", fontsize=8)
+        axes.grid(True, alpha=0.3)
+        series = "/".join((kind.log, *map(str, place)))
         logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
 
 

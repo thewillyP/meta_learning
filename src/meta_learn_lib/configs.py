@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 import jax
 
-from .choices.activations import Relu, Tanh, activation
+from .choices.activations import Relu, Softmax, Tanh, activation
 from .choices.clips import HardClip
 from .choices.initializers import Constant, LecunNormal, Zeros
 from .choices.norms import GroupNorm, NoNorm
@@ -30,6 +30,7 @@ from .runner.reports import (
     GridReporter,
     ImageReporter,
     LabelledGridReporter,
+    PlotReporter,
     UmapReporter,
 )
 from .runner.run import Experiment, Sampler
@@ -112,6 +113,7 @@ RNN32_HIDDEN = 32
 RNN32_TRAIN_BATCH = 100
 RNN32_VALIDATION_BATCH = 100
 RNN32_TEST_BATCH = 100
+RNN32_TRACE_SAMPLES = 8
 RNN32_WEIGHTS = frozenset({"W", "U", "b", "V", "c"})
 RNN32_MAPPED = frozenset({"x", "tgt", "h"})
 RNN32_CARRIED = frozenset({"h"})
@@ -136,21 +138,18 @@ rnn32_readout = linear(
     shape=(RNN32_CLASSES,),
     offset=("c", Zeros()),
 )
-rnn32_logits = (
-    (
-        source(
-            name="x",
-            shape=(1, 1, RNN32_COLUMNS),
-        )
-        >> reshape((RNN32_COLUMNS,))
-        >> rnn32_cell
-    ).scan(
-        to_scan=frozenset({"x"}),
-        length=RNN32_ROWS,
+rnn32_hidden_states = (
+    source(
+        name="x",
+        shape=(1, 1, RNN32_COLUMNS),
     )
-    >> last()
-    >> rnn32_readout
+    >> reshape((RNN32_COLUMNS,))
+    >> rnn32_cell
+).scan(
+    to_scan=frozenset({"x"}),
+    length=RNN32_ROWS,
 )
+rnn32_logits = rnn32_hidden_states >> last() >> rnn32_readout
 rnn32_example = paired(
     main=rnn32_logits,
     other=source(name="tgt", shape=()),
@@ -263,6 +262,55 @@ rnn32_train_feed, rnn32_validation_feed, rnn32_test_feed = train_validation_test
     seed=1,
     padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
 )
+rnn32_beliefs = held_out_pass(
+    body=(
+        (
+            rnn32_hidden_states
+            >> rnn32_readout.batch(
+                to_map=frozenset(),
+                size=RNN32_ROWS,
+            )
+            >> activation(Softmax())
+        ).batch(
+            to_map=frozenset({"x", "h"}),
+            size=RNN32_TRACE_SAMPLES,
+        )
+        >> log("prediction")
+        >> drop()
+    ),
+    trained=(RNN32_WEIGHTS, Fresh()),
+    to_reset=RNN32_CARRIED,
+    prng="resets",
+    own=frozenset({"x", "h", "prediction", "resets"}),
+    prefix="trace_",
+)
+rnn32_trace_sampler = Sampler(
+    program=rnn32_beliefs,
+    feeds=(
+        Feed(
+            pool=Part(
+                split=Split(
+                    of=Examples(dataset=rnn32_train_data, names=("x", "tgt")),
+                    sizes=(RNN32_TRACE_SAMPLES,),
+                    seed=0,
+                ),
+                number=0,
+            ),
+            prefix="trace_",
+            shuffle=False,
+            padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
+        ),
+    ),
+    every=1,
+    new_draws_each_time=True,
+    reporter=PlotReporter(
+        title="rnn_predictions",
+        log="trace_prediction",
+        x_label="row read",
+        y_label="probability",
+        line_names=tuple(str(digit) for digit in range(RNN32_CLASSES)),
+    ),
+)
 OHO_RNN32 = Experiment(
     program=oho_rnn32,
     feeds=(rnn32_train_feed, rnn32_validation_feed, rnn32_test_feed),
@@ -277,8 +325,11 @@ OHO_RNN32 = Experiment(
     checkpoint_every=25,
     log_every=1,
     log_title="train",
-    logs=(Hdf5Log(directory=LOG_ROOT),),
-    samplers=(),
+    logs=(
+        Hdf5Log(directory=LOG_ROOT),
+        MatplotlibLog(directory=LOG_ROOT),
+    ),
+    samplers=(rnn32_trace_sampler,),
 )
 OHO_RNN32_EVALUATION = replace(
     OHO_RNN32,

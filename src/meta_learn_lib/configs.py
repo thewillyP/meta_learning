@@ -23,9 +23,9 @@ from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, mask
 from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
-from .library.wiring import add, copy, drop, halves, identity, last, log, paired, reshape, seed
+from .library.wiring import add, copy, drop, fst, halves, identity, last, log, paired, reshape, seed
 from .runner.logs import Hdf5Log
-from .runner.reports import ImageReporter
+from .runner.reports import ImageReporter, UmapReporter
 from .runner.run import Experiment, Sampler
 from .utility.util import prefixed
 
@@ -290,6 +290,7 @@ VAE_TRAIN_BATCH = 1000
 VAE_VALIDATION_BATCH = 1000
 VAE_TEST_BATCH = 1000
 VAE_PRIOR_SAMPLES = 8
+VAE_LATENT_SAMPLES = 512
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
 VAE_OWN = VAE_MAPPED | {"loss", "resets"}
@@ -497,6 +498,49 @@ vae_prior_sampler = Sampler(
         std=MNIST_STD,
     ),
 )
+vae_latent_points = held_out_pass(
+    body=(
+        paired(
+            main=vae_image >> vae_encoder >> halves() >> fst(),
+            other=source(name="label", shape=()),
+        ).batch(
+            to_map=frozenset({"image", "label"}),
+            size=VAE_LATENT_SAMPLES,
+        )
+        >> (log("prediction") @ log("label"))
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"image", "label", "prediction", "resets"}),
+    prefix="latent_",
+)
+vae_latent_sampler = Sampler(
+    program=vae_latent_points,
+    feeds=(
+        Feed(
+            pool=Part(
+                split=Split(
+                    of=Examples(dataset=vae_train_data, names=("image", "label")),
+                    sizes=(VAE_LATENT_SAMPLES,),
+                    seed=42,
+                ),
+                number=0,
+            ),
+            prefix="latent_",
+            shuffle=False,
+            padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=UmapReporter(
+        title="vae_latent",
+        points="latent_prediction",
+        labels="latent_label",
+    ),
+)
 VAE_BASELINE = Experiment(
     program=vae_baseline,
     feeds=(vae_train_feed, vae_validation_feed, vae_test_feed),
@@ -512,7 +556,7 @@ VAE_BASELINE = Experiment(
     log_every=1,
     log_title="vae_baseline",
     logs=(Hdf5Log(directory=LOG_ROOT),),
-    samplers=(vae_prior_sampler,),
+    samplers=(vae_prior_sampler, vae_latent_sampler),
 )
 VAE_BASELINE_EVALUATION = replace(
     VAE_BASELINE,

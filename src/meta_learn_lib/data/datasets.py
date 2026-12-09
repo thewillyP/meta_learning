@@ -3,12 +3,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import overload
 import grain
+import jax
+import jax.numpy as jnp
 import numpy as np
 import torch
 import torchvision
 from PIL import Image
 from plum import dispatch
 
+from ..choices.priors import Prior, draw_function, quantile_function
+from ..lib_types import PRNG
 from ..utility.util import fold_in
 
 
@@ -58,10 +62,33 @@ class Mnist(Dataset):
 
 
 @dataclass(frozen=True)
-class GaussianNoise(Dataset):
+class PriorDraws(Dataset):
+    prior: Prior
     shape: tuple[int, ...]
     count: int
     seed: int
+
+
+@dataclass(frozen=True)
+class Spacing: ...
+
+
+@dataclass(frozen=True)
+class Uniform(Spacing): ...
+
+
+@dataclass(frozen=True)
+class Quantile(Spacing):
+    prior: Prior
+
+
+@dataclass(frozen=True)
+class Grid(Dataset):
+    dimensions: int
+    low: float
+    high: float
+    per_axis: int
+    spacing: Spacing
 
 
 @overload
@@ -87,6 +114,36 @@ def pixel_function(kind: Pixels) -> Callable[[torch.Tensor], torch.Tensor]:
 @dispatch
 def pixel_function(kind: Pixels) -> Callable[[torch.Tensor], torch.Tensor]:
     raise TypeError(f"no pixel function for {type(kind).__name__}")
+
+
+@overload
+def inverse_pixel_function(kind: Normalize) -> Callable[[np.ndarray], np.ndarray]:
+    def undo(images: np.ndarray) -> np.ndarray:
+        mean = np.asarray(kind.mean, dtype=images.dtype).reshape(-1, 1, 1)
+        std = np.asarray(kind.std, dtype=images.dtype).reshape(-1, 1, 1)
+        return images * std + mean
+
+    return undo
+
+
+@overload
+def inverse_pixel_function(kind: Binarize) -> Callable[[np.ndarray], np.ndarray]:
+    return lambda images: images
+
+
+@overload
+def inverse_pixel_function(kind: Raw) -> Callable[[np.ndarray], np.ndarray]:
+    return lambda images: images
+
+
+@overload
+def inverse_pixel_function(kind: Pixels) -> Callable[[np.ndarray], np.ndarray]:
+    raise TypeError(f"no inverse pixel function for {type(kind).__name__}")
+
+
+@dispatch
+def inverse_pixel_function(kind: Pixels) -> Callable[[np.ndarray], np.ndarray]:
+    raise TypeError(f"no inverse pixel function for {type(kind).__name__}")
 
 
 @overload
@@ -131,10 +188,38 @@ def load(kind: Mnist, root: str, global_seed: int) -> grain.MapDataset[tuple[np.
 
 
 @overload
-def load(kind: GaussianNoise, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
-    seed = fold_in(global_seed, zlib.crc32(b"noise"), kind.seed)
-    noise = np.random.default_rng(seed).standard_normal((kind.count, *kind.shape), dtype=np.float32)
-    return grain.MapDataset.range(kind.count).map(lambda row: (noise[row],))
+def load(kind: PriorDraws, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    key = PRNG(jax.random.key(fold_in(global_seed, zlib.crc32(b"prior draws"), kind.seed)))
+    draws = np.asarray(draw_function(kind.prior)(key, (kind.count, *kind.shape)))
+    return grain.MapDataset.range(kind.count).map(lambda row: (draws[row],))
+
+
+@overload
+def axis_values(kind: Uniform, evenly_spaced: np.ndarray) -> np.ndarray:
+    return evenly_spaced
+
+
+@overload
+def axis_values(kind: Quantile, evenly_spaced: np.ndarray) -> np.ndarray:
+    return np.asarray(quantile_function(kind.prior)(jnp.asarray(evenly_spaced)))
+
+
+@overload
+def axis_values(kind: Spacing, evenly_spaced: np.ndarray) -> np.ndarray:
+    raise TypeError(f"no axis values for {type(kind).__name__}")
+
+
+@dispatch
+def axis_values(kind: Spacing, evenly_spaced: np.ndarray) -> np.ndarray:
+    raise TypeError(f"no axis values for {type(kind).__name__}")
+
+
+@overload
+def load(kind: Grid, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    along_one_axis = axis_values(kind.spacing, np.linspace(kind.low, kind.high, kind.per_axis))
+    every_axis = np.meshgrid(*([along_one_axis] * kind.dimensions), indexing="ij")
+    points = np.stack(every_axis, axis=-1).reshape(-1, kind.dimensions).astype(np.float32)
+    return grain.MapDataset.range(len(points)).map(lambda row: (points[row],))
 
 
 @overload

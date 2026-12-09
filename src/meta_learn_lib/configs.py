@@ -12,7 +12,7 @@ from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
 from .data.constants import MNIST_MEAN, MNIST_STD
-from .data.datasets import GaussianNoise, Mnist, Normalize, Patches, Whole
+from .data.datasets import Grid, Mnist, Normalize, Patches, PriorDraws, Quantile, Whole
 from .data.feed import Feed
 from .data.pools import Examples, Part, Pool, Split
 from .language.term import Term
@@ -24,8 +24,8 @@ from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, fst, halves, identity, last, log, paired, reshape, seed
-from .runner.logs import Hdf5Log
-from .runner.reports import ImageReporter, UmapReporter
+from .runner.logs import Hdf5Log, MatplotlibLog
+from .runner.reports import ImageReporter, LabelledGridReporter, UmapReporter
 from .runner.run import Experiment, Sampler
 from .utility.util import prefixed
 
@@ -286,11 +286,13 @@ OHO_RNN32_EVALUATION = replace(
 )
 
 VAE_LATENT = 2
+VAE_PRIOR = GaussianPrior(mu=0.0, log_var=0.0)
 VAE_TRAIN_BATCH = 1000
 VAE_VALIDATION_BATCH = 1000
 VAE_TEST_BATCH = 1000
 VAE_PRIOR_SAMPLES = 8
 VAE_LATENT_SAMPLES = 512
+VAE_GRID_PER_AXIS = 10
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
 VAE_OWN = VAE_MAPPED | {"loss", "resets"}
@@ -379,7 +381,7 @@ vae_divergence = paired(
     main=identity(),
     other=vae_image,
 ) >> kl_gaussian(
-    prior=GaussianPrior(mu=0.0, log_var=0.0),
+    prior=VAE_PRIOR,
     weight=("beta", Constant(1.0)),
     mask_value=UNLABELED_MASK,
     reduction=PerExample(),
@@ -477,7 +479,8 @@ vae_prior_sampler = Sampler(
     feeds=(
         Feed(
             pool=Examples(
-                dataset=GaussianNoise(
+                dataset=PriorDraws(
+                    prior=VAE_PRIOR,
                     shape=(VAE_LATENT,),
                     count=VAE_PRIOR_SAMPLES,
                     seed=0,
@@ -494,8 +497,7 @@ vae_prior_sampler = Sampler(
     reporter=ImageReporter(
         title="vae_samples",
         log="prior_prediction",
-        mean=MNIST_MEAN,
-        std=MNIST_STD,
+        pixels=vae_train_data.pixels,
     ),
 )
 vae_latent_points = held_out_pass(
@@ -541,6 +543,56 @@ vae_latent_sampler = Sampler(
         labels="latent_label",
     ),
 )
+vae_latent_grid = held_out_pass(
+    body=(
+        paired(
+            main=source(name="z", shape=(VAE_LATENT,)) >> vae_decoder,
+            other=source(name="z", shape=(VAE_LATENT,)),
+        ).batch(
+            to_map=frozenset({"z"}),
+            size=VAE_GRID_PER_AXIS**VAE_LATENT,
+        )
+        >> (log("prediction") @ log("point"))
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"z", "prediction", "point", "resets"}),
+    prefix="grid_",
+)
+vae_grid_sampler = Sampler(
+    program=vae_latent_grid,
+    feeds=(
+        Feed(
+            pool=Examples(
+                dataset=Grid(
+                    dimensions=VAE_LATENT,
+                    low=0.05,
+                    high=0.95,
+                    per_axis=VAE_GRID_PER_AXIS,
+                    spacing=Quantile(prior=VAE_PRIOR),
+                ),
+                names=("z",),
+            ),
+            prefix="grid_",
+            shuffle=False,
+            padding={"z": UNLABELED_MASK},
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=LabelledGridReporter(
+        title="vae_grid",
+        images="grid_prediction",
+        points="grid_point",
+        rows=VAE_GRID_PER_AXIS,
+        columns=VAE_GRID_PER_AXIS,
+        row_label="z0",
+        column_label="z1",
+        pixels=vae_train_data.pixels,
+    ),
+)
 VAE_BASELINE = Experiment(
     program=vae_baseline,
     feeds=(vae_train_feed, vae_validation_feed, vae_test_feed),
@@ -555,8 +607,11 @@ VAE_BASELINE = Experiment(
     checkpoint_every=100,
     log_every=1,
     log_title="vae_baseline",
-    logs=(Hdf5Log(directory=LOG_ROOT),),
-    samplers=(vae_prior_sampler, vae_latent_sampler),
+    logs=(
+        Hdf5Log(directory=LOG_ROOT),
+        MatplotlibLog(directory=LOG_ROOT),
+    ),
+    samplers=(vae_prior_sampler, vae_latent_sampler, vae_grid_sampler),
 )
 VAE_BASELINE_EVALUATION = replace(
     VAE_BASELINE,

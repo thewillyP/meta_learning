@@ -6,8 +6,9 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from plum import dispatch
 
+from ..data.datasets import Pixels, inverse_pixel_function
 from ..environment.env import Env
-from .logs import Logging, Picture
+from .logs import Logging, Picture, height_width_channels
 
 
 @dataclass(frozen=True)
@@ -18,8 +19,7 @@ class Reporter: ...
 class ImageReporter(Reporter):
     title: str
     log: str
-    mean: tuple[float, ...]
-    std: tuple[float, ...]
+    pixels: Pixels
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,36 @@ class UmapReporter(Reporter):
     title: str
     points: str
     labels: str
+
+
+@dataclass(frozen=True)
+class GridReporter(Reporter):
+    title: str
+    images: str
+    rows: int
+    columns: int
+    pixels: Pixels
+
+
+@dataclass(frozen=True)
+class LabelledGridReporter(Reporter):
+    title: str
+    images: str
+    points: str
+    rows: int
+    columns: int
+    row_label: str
+    column_label: str
+    pixels: Pixels
+
+
+def for_display(images: np.ndarray, pixels: Pixels) -> np.ndarray:
+    return np.clip(inverse_pixel_function(pixels)(images), 0.0, 1.0)
+
+
+def tiled(images: np.ndarray, rows: int, columns: int) -> np.ndarray:
+    in_rows = images.reshape(rows, columns, *images.shape[1:])
+    return np.block([list(row) for row in in_rows])
 
 
 def drawn(figure: Figure) -> np.ndarray:
@@ -43,10 +73,7 @@ def in_two_dimensions(points: np.ndarray) -> np.ndarray:
 
 @overload
 def report(kind: ImageReporter, logs: Env, iteration: int, logging: Logging) -> None:
-    images = np.asarray(logs.arrays[kind.log])
-    mean = np.asarray(kind.mean, dtype=images.dtype).reshape(-1, 1, 1)
-    std = np.asarray(kind.std, dtype=images.dtype).reshape(-1, 1, 1)
-    shown = np.clip(images * std + mean, 0.0, 1.0)
+    shown = for_display(np.asarray(logs.arrays[kind.log]), kind.pixels)
     for place in np.ndindex(shown.shape[:-3]):
         series = "/".join((kind.log, *map(str, place)))
         logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=shown[place]))
@@ -74,6 +101,48 @@ def report(kind: UmapReporter, logs: Env, iteration: int, logging: Logging) -> N
             figure.colorbar(scatter, ax=axes)
             series = "/".join((kind.points, *map(str, place), *(() if one_label else (f"dim{component}",))))
             logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
+
+
+@overload
+def report(kind: GridReporter, logs: Env, iteration: int, logging: Logging) -> None:
+    shown = for_display(np.asarray(logs.arrays[kind.images]), kind.pixels)
+    for place in np.ndindex(shown.shape[:-4]):
+        series = "/".join((kind.images, *map(str, place)))
+        whole = tiled(shown[place], kind.rows, kind.columns)
+        logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=whole))
+
+
+@overload
+def report(kind: LabelledGridReporter, logs: Env, iteration: int, logging: Logging) -> None:
+    shown = for_display(np.asarray(logs.arrays[kind.images]), kind.pixels)
+    logged_points = np.asarray(logs.arrays[kind.points])
+    for place in np.ndindex(shown.shape[:-4]):
+        figure = Figure(figsize=(max(kind.columns * 0.6, 4), max(kind.rows * 0.6, 4)))
+        tiles = figure.subplots(
+            nrows=kind.rows,
+            ncols=kind.columns,
+            squeeze=False,
+            gridspec_kw={"wspace": 0.0, "hspace": 0.0},
+        )
+        for axes, image, point in zip(tiles.flat, shown[place], logged_points[place], strict=True):
+            picture = height_width_channels(image)
+            axes.imshow(picture, cmap="gray" if picture.ndim == 2 else None, vmin=0.0, vmax=1.0, aspect="auto")
+            axes.set_xticks([])
+            axes.set_yticks([])
+            axes.set_frame_on(False)
+            axes.set_xlabel(f"{point[1]:.2f}", fontsize=7)
+            axes.set_ylabel(
+                f"{point[0]:.2f}",
+                fontsize=7,
+                rotation="horizontal",
+                horizontalalignment="right",
+                verticalalignment="center",
+            )
+            axes.label_outer()
+        figure.supxlabel(kind.column_label)
+        figure.supylabel(kind.row_label)
+        series = "/".join((kind.images, *map(str, place)))
+        logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
 
 
 @overload

@@ -201,7 +201,7 @@ def matplotlib_sink(directory: str) -> Generator[Sink]:
         image = height_width_channels(picture.pixels)
         figure = Figure()
         axes = figure.subplots()
-        axes.imshow(image, cmap="gray" if image.ndim == 2 else None)
+        axes.imshow(image, cmap="gray" if image.ndim == 2 else None, vmin=0.0, vmax=1.0)
         axes.set_title(f"{picture.title} - {picture.series}")
         axes.axis("off")
         figure.savefig(file_for(picture.title, picture.series, picture.iteration), dpi=150, bbox_inches="tight")

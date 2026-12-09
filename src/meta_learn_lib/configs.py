@@ -12,7 +12,7 @@ from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
 from .data.constants import MNIST_MEAN, MNIST_STD
-from .data.datasets import Mnist, Normalize, Patches, Whole
+from .data.datasets import GaussianNoise, Mnist, Normalize, Patches, Whole
 from .data.feed import Feed
 from .data.pools import Examples, Part, Pool, Split
 from .language.term import Term
@@ -25,7 +25,8 @@ from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, halves, identity, last, log, paired, reshape, seed
 from .runner.logs import Hdf5Log
-from .runner.run import Experiment
+from .runner.reports import ImageReporter
+from .runner.run import Experiment, Sampler
 from .utility.util import prefixed
 
 LABEL_MASK = -1.0
@@ -271,6 +272,7 @@ OHO_RNN32 = Experiment(
     log_every=1,
     log_title="train",
     logs=(Hdf5Log(directory=LOG_ROOT),),
+    samplers=(),
 )
 OHO_RNN32_EVALUATION = replace(
     OHO_RNN32,
@@ -280,12 +282,14 @@ OHO_RNN32_EVALUATION = replace(
     calls=1,
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,
+    samplers=(),
 )
 
 VAE_LATENT = 2
 VAE_TRAIN_BATCH = 1000
 VAE_VALIDATION_BATCH = 1000
 VAE_TEST_BATCH = 1000
+VAE_PRIOR_SAMPLES = 8
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
 VAE_OWN = VAE_MAPPED | {"loss", "resets"}
@@ -446,6 +450,53 @@ vae_train_feed, vae_validation_feed, vae_test_feed = train_validation_test(
     seed=1,
     padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
 )
+vae_prior_samples = held_out_pass(
+    body=(
+        (
+            source(
+                name="z",
+                shape=(VAE_LATENT,),
+            )
+            >> vae_decoder
+        ).batch(
+            to_map=frozenset({"z"}),
+            size=VAE_PRIOR_SAMPLES,
+        )
+        >> log("prediction")
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"z", "prediction", "resets"}),
+    prefix="prior_",
+)
+vae_prior_sampler = Sampler(
+    program=vae_prior_samples,
+    feeds=(
+        Feed(
+            pool=Examples(
+                dataset=GaussianNoise(
+                    shape=(VAE_LATENT,),
+                    count=VAE_PRIOR_SAMPLES,
+                    seed=0,
+                ),
+                names=("z",),
+            ),
+            prefix="prior_",
+            shuffle=False,
+            padding={"z": UNLABELED_MASK},
+        ),
+    ),
+    every=10,
+    new_draws_each_time=True,
+    reporter=ImageReporter(
+        title="vae_samples",
+        log="prior_prediction",
+        mean=MNIST_MEAN,
+        std=MNIST_STD,
+    ),
+)
 VAE_BASELINE = Experiment(
     program=vae_baseline,
     feeds=(vae_train_feed, vae_validation_feed, vae_test_feed),
@@ -461,6 +512,7 @@ VAE_BASELINE = Experiment(
     log_every=1,
     log_title="vae_baseline",
     logs=(Hdf5Log(directory=LOG_ROOT),),
+    samplers=(vae_prior_sampler,),
 )
 VAE_BASELINE_EVALUATION = replace(
     VAE_BASELINE,
@@ -470,6 +522,7 @@ VAE_BASELINE_EVALUATION = replace(
     calls=1,
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,
+    samplers=(),
 )
 
 MEMSCAN_PIXELS = 28 * 28
@@ -611,6 +664,7 @@ MEMSCAN_TINY = Experiment(
     log_every=1,
     log_title="no_oho",
     logs=(Hdf5Log(directory=LOG_ROOT),),
+    samplers=(),
 )
 MEMSCAN_TINY_EVALUATION = replace(
     MEMSCAN_TINY,
@@ -620,4 +674,5 @@ MEMSCAN_TINY_EVALUATION = replace(
     calls=1,
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,
+    samplers=(),
 )

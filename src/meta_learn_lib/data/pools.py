@@ -51,7 +51,7 @@ def dataset_of(kind: Given, root: str, global_seed: int) -> grain.MapDataset[dic
 
 @overload
 def dataset_of(kind: Examples, root: str, global_seed: int) -> grain.MapDataset[dict[str, np.ndarray]]:
-    return load(kind.dataset, root).map(lambda example: dict(zip(kind.names, example)))
+    return load(kind.dataset, root, global_seed).map(lambda example: dict(zip(kind.names, example)))
 
 
 @overload

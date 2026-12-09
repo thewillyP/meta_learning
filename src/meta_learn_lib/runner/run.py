@@ -2,7 +2,7 @@ import contextlib
 import itertools
 import zlib
 from collections.abc import Callable, Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import equinox as eqx
 import grain
 import jax
@@ -20,6 +20,16 @@ from ..lib_types import PRNG
 from ..utility.util import fold_in
 from .checkpoints import Checkpoint, Checkpoints, StartingFrom, latest, save
 from .logs import Logging, LogTo, Scalars, table_of, under
+from .reports import Reporter, report
+
+
+@dataclass(frozen=True)
+class Sampler:
+    program: Term[tuple[()], tuple[()]]
+    feeds: tuple[Feed, ...]
+    every: int
+    new_draws_each_time: bool
+    reporter: Reporter
 
 
 @dataclass(frozen=True)
@@ -38,6 +48,7 @@ class Experiment[Y]:
     log_every: int
     log_title: str
     logs: tuple[LogTo, ...]
+    samplers: tuple[Sampler, ...]
 
 
 def calls[Y](
@@ -103,7 +114,28 @@ def run[Y](experiment: Experiment[Y], checkpoints: Checkpoints, logging: Logging
             if experiment.checkpoint_every > 0 and reached.calls_done % experiment.checkpoint_every == 0:
                 logging.flush()
                 save(checkpoints, reached)
+            for sampler in experiment.samplers:
+                if reached.calls_done % sampler.every == 0:
+                    sample(experiment, sampler, reached, logging)
     return reached.state
+
+
+def sample[Y](experiment: Experiment[Y], sampler: Sampler, reached: Checkpoint, logging: Logging) -> None:
+    new_draws = fold_in(experiment.global_seed, zlib.crc32(b"sample"), reached.calls_done)
+    side_program = replace(
+        experiment,
+        program=sampler.program,
+        feeds=sampler.feeds,
+        steps_per_call=1,
+        calls=1,
+        global_seed=new_draws if sampler.new_draws_each_time else experiment.global_seed,
+        checkpoint_every=0,
+        samplers=(),
+    )
+    _, results = calls(side_program, StartingFrom(state=reached.state))
+    with contextlib.closing(results):
+        _, logs = next(results)
+    report(sampler.reporter, logs, reached.calls_done * experiment.steps_per_call, logging)
 
 
 def evaluate[Y](experiment: Experiment[Y], trained: Env, logging: Logging) -> Scalars:

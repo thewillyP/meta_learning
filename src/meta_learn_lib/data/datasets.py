@@ -1,13 +1,15 @@
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import overload
-
 import grain
 import numpy as np
 import torch
 import torchvision
 from PIL import Image
 from plum import dispatch
+
+from ..utility.util import fold_in
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,13 @@ class Mnist(Dataset):
     pixels: Pixels
     cut: Cut
     spurious_pixel: bool
+
+
+@dataclass(frozen=True)
+class GaussianNoise(Dataset):
+    shape: tuple[int, ...]
+    count: int
+    seed: int
 
 
 @overload
@@ -113,7 +122,7 @@ def with_spurious_pixel(example: tuple[Image.Image, int]) -> tuple[Image.Image, 
 
 
 @overload
-def load(kind: Mnist, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarray]]:
+def load(kind: Mnist, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
     files = torchvision.datasets.MNIST(root=root, train=kind.train, download=True)
     examples = grain.MapDataset.source(files)
     marked = examples.map(with_spurious_pixel) if kind.spurious_pixel else examples
@@ -122,10 +131,17 @@ def load(kind: Mnist, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarra
 
 
 @overload
-def load(kind: Dataset, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarray]]:
+def load(kind: GaussianNoise, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    seed = fold_in(global_seed, zlib.crc32(b"noise"), kind.seed)
+    noise = np.random.default_rng(seed).standard_normal((kind.count, *kind.shape), dtype=np.float32)
+    return grain.MapDataset.range(kind.count).map(lambda row: (noise[row],))
+
+
+@overload
+def load(kind: Dataset, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
     raise TypeError(f"no loader for {type(kind).__name__}")
 
 
 @dispatch
-def load(kind: Dataset, root: str) -> grain.MapDataset[tuple[np.ndarray, np.ndarray]]:
+def load(kind: Dataset, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
     raise TypeError(f"no loader for {type(kind).__name__}")

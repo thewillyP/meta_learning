@@ -62,6 +62,17 @@ class PlotReporter(Reporter):
 
 
 @dataclass(frozen=True)
+class GridDeformationReporter(Reporter):
+    title: str
+    points: str
+    labels: str
+    per_axis: int
+    x_label: str
+    y_label: str
+    label_names: tuple[str, str]
+
+
+@dataclass(frozen=True)
 class DisentanglementReporter(Reporter):
     title: str
     points: str
@@ -177,6 +188,39 @@ def report(kind: PlotReporter, logs: Env, iteration: int, logging: Logging) -> N
         axes.legend(loc="upper right", fontsize=8)
         axes.grid(True, alpha=0.3)
         series = "/".join((kind.log, *map(str, place)))
+        logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
+
+
+@overload
+def report(kind: GridDeformationReporter, logs: Env, iteration: int, logging: Logging) -> None:
+    logged_points = np.asarray(logs.arrays[kind.points])
+    logged_labels = np.asarray(logs.arrays[kind.labels])
+    for place in np.ndindex(logged_points.shape[:-2]):
+        points = logged_points[place].reshape(kind.per_axis, kind.per_axis, 2)
+        labels = logged_labels[place].reshape(kind.per_axis, kind.per_axis, 2)
+        low = labels.min(axis=(0, 1))
+        high = labels.max(axis=(0, 1))
+        shades = (labels - low) / np.maximum(high - low, 1e-9)
+        colours = np.concatenate([shades, np.full((kind.per_axis, kind.per_axis, 1), 0.5)], axis=-1)
+        figure = Figure(figsize=(8, 8))
+        axes = figure.subplots()
+        for along_row, along_column in zip(points, points.transpose(1, 0, 2), strict=True):
+            axes.plot(along_row[:, 0], along_row[:, 1], color="gray", linewidth=0.7, alpha=0.5)
+            axes.plot(along_column[:, 0], along_column[:, 1], color="gray", linewidth=0.7, alpha=0.5)
+        axes.scatter(
+            points[..., 0].ravel(),
+            points[..., 1].ravel(),
+            c=colours.reshape(-1, 3),
+            s=30,
+            edgecolors="black",
+            linewidths=0.4,
+        )
+        first_name, second_name = kind.label_names
+        axes.set_title(f"colour: {first_name} -> red, {second_name} -> green", fontsize=9)
+        axes.set_xlabel(kind.x_label)
+        axes.set_ylabel(kind.y_label)
+        axes.grid(True, alpha=0.3)
+        series = "/".join((kind.points, *map(str, place)))
         logging.picture(Picture(title=kind.title, series=series, iteration=iteration, pixels=drawn(figure)))
 
 

@@ -11,7 +11,22 @@ from .choices.priors import GaussianPrior
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
 from .data.constants import MNIST_MEAN, MNIST_STD
-from .data.datasets import Grid, Mnist, Normalize, Patches, PriorDraws, Quantile, Whole
+from .data.datasets import (
+    Everywhere,
+    Grid,
+    Inside,
+    Mnist,
+    Normalize,
+    OnGrid,
+    Outside,
+    Patches,
+    PriorDraws,
+    Quantile,
+    Raw,
+    Region,
+    Sos,
+    Whole,
+)
 from .data.feed import Feed
 from .data.pools import Examples, Part, Pool, Split
 from .language.term import Term
@@ -24,9 +39,10 @@ from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, fst, halves, identity, interpolate, last, log, paired, reshape, seed
 from .runner.logs import Hdf5Log, MatplotlibLog
-from .runner.disentanglement import GaussianTotalCorrelation
+from .runner.disentanglement import GaussianTotalCorrelation, Modularity, MutualInformationGap
 from .runner.reports import (
     DisentanglementReporter,
+    GridDeformationReporter,
     GridReporter,
     ImageReporter,
     LabelledGridReporter,
@@ -513,15 +529,16 @@ vae_train_feed, vae_validation_feed, vae_test_feed = train_validation_test(
     seed=1,
     padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
 )
+vae_prior_decode = (
+    source(
+        name="z",
+        shape=(VAE_LATENT,),
+    )
+    >> vae_decoder
+)
 vae_prior_samples = held_out_pass(
     body=(
-        (
-            source(
-                name="z",
-                shape=(VAE_LATENT,),
-            )
-            >> vae_decoder
-        ).batch(
+        vae_prior_decode.batch(
             to_map=frozenset({"z"}),
             size=VAE_PRIOR_SAMPLES,
         )
@@ -797,6 +814,268 @@ VAE_BASELINE_EVALUATION = replace(
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,
     samplers=(),
+)
+
+SOS_GRID_SIZE = 28
+SOS_HOLE = Region(x_low=6.0, x_high=22.0, y_low=6.0, y_high=22.0)
+SOS_WHOLE = Region(x_low=0.0, x_high=28.0, y_low=0.0, y_high=28.0)
+SOS_PADDING = {"image": UNLABELED_MASK, "label": LABEL_MASK}
+SOS_PRIOR_SAMPLES = 16
+SOS_GRID_PER_AXIS = 10
+
+sos_train_data = Sos(
+    grid_size=SOS_GRID_SIZE,
+    sigma_x=1.0,
+    sigma_y=1.0,
+    centers=Outside(region=SOS_HOLE, count=50_000),
+    seed=0,
+)
+sos_validation_data = replace(
+    sos_train_data,
+    centers=Inside(region=SOS_HOLE, count=10_000),
+    seed=1,
+)
+sos_test_data = replace(
+    sos_train_data,
+    centers=Everywhere(count=10_000),
+    seed=2,
+)
+sos_train_feed = Feed(
+    pool=Examples(dataset=sos_train_data, names=("image", "label")),
+    prefix="train_",
+    shuffle=True,
+    padding=SOS_PADDING,
+)
+sos_validation_feed = Feed(
+    pool=Examples(dataset=sos_validation_data, names=("image", "label")),
+    prefix="val_",
+    shuffle=True,
+    padding=SOS_PADDING,
+)
+sos_test_feed = Feed(
+    pool=Examples(dataset=sos_test_data, names=("image", "label")),
+    prefix="test_",
+    shuffle=True,
+    padding=SOS_PADDING,
+)
+sos_labelled_code = paired(
+    main=vae_image >> vae_latent_mean,
+    other=source(name="label", shape=(2,)),
+)
+sos_prior_samples = held_out_pass(
+    body=(
+        vae_prior_decode.batch(
+            to_map=frozenset({"z"}),
+            size=SOS_PRIOR_SAMPLES,
+        )
+        >> log("prediction")
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"z", "prediction", "resets"}),
+    prefix="prior_",
+)
+sos_prior_sampler = Sampler(
+    program=sos_prior_samples,
+    feeds=(
+        Feed(
+            pool=Examples(
+                dataset=PriorDraws(
+                    prior=VAE_PRIOR,
+                    shape=(VAE_LATENT,),
+                    count=SOS_PRIOR_SAMPLES,
+                    seed=0,
+                ),
+                names=("z",),
+            ),
+            prefix="prior_",
+            shuffle=False,
+            padding={"z": UNLABELED_MASK},
+        ),
+    ),
+    every=10,
+    new_draws_each_time=True,
+    reporter=ImageReporter(
+        title="vae_samples",
+        log="prior_prediction",
+        pixels=Raw(),
+    ),
+)
+sos_latent_points = held_out_pass(
+    body=(
+        sos_labelled_code.batch(
+            to_map=frozenset({"image", "label"}),
+            size=VAE_LATENT_SAMPLES,
+        )
+        >> (log("prediction") @ log("label"))
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"image", "label", "prediction", "resets"}),
+    prefix="latent_",
+)
+sos_latent_sampler = Sampler(
+    program=sos_latent_points,
+    feeds=(
+        Feed(
+            pool=Part(
+                split=Split(
+                    of=Examples(dataset=sos_train_data, names=("image", "label")),
+                    sizes=(VAE_LATENT_SAMPLES,),
+                    seed=42,
+                ),
+                number=0,
+            ),
+            prefix="latent_",
+            shuffle=False,
+            padding=SOS_PADDING,
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=UmapReporter(
+        title="vae_latent",
+        points="latent_prediction",
+        labels="latent_label",
+    ),
+)
+sos_deformation_points = held_out_pass(
+    body=(
+        sos_labelled_code.batch(
+            to_map=frozenset({"image", "label"}),
+            size=SOS_GRID_PER_AXIS**2,
+        )
+        >> (log("prediction") @ log("label"))
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"image", "label", "prediction", "resets"}),
+    prefix="deform_",
+)
+sos_deformation_sampler = Sampler(
+    program=sos_deformation_points,
+    feeds=(
+        Feed(
+            pool=Examples(
+                dataset=replace(
+                    sos_train_data,
+                    centers=OnGrid(region=SOS_WHOLE, per_axis=SOS_GRID_PER_AXIS),
+                ),
+                names=("image", "label"),
+            ),
+            prefix="deform_",
+            shuffle=False,
+            padding=SOS_PADDING,
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=GridDeformationReporter(
+        title="vae_latent_grid",
+        points="deform_prediction",
+        labels="deform_label",
+        per_axis=SOS_GRID_PER_AXIS,
+        x_label="z0",
+        y_label="z1",
+        label_names=("cx", "cy"),
+    ),
+)
+sos_disentanglement_codes = held_out_pass(
+    body=(
+        sos_labelled_code.batch(
+            to_map=frozenset({"image", "label"}),
+            size=VAE_DISENTANGLEMENT_SAMPLES,
+        )
+        >> (log("prediction") @ log("label"))
+        >> drop()
+    ),
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=frozenset({"image", "label", "prediction", "resets"}),
+    prefix="codes_",
+)
+sos_disentanglement_sampler = Sampler(
+    program=sos_disentanglement_codes,
+    feeds=(
+        Feed(
+            pool=Part(
+                split=Split(
+                    of=Examples(dataset=sos_train_data, names=("image", "label")),
+                    sizes=(VAE_DISENTANGLEMENT_SAMPLES,),
+                    seed=42,
+                ),
+                number=0,
+            ),
+            prefix="codes_",
+            shuffle=False,
+            padding=SOS_PADDING,
+        ),
+    ),
+    every=10,
+    new_draws_each_time=False,
+    reporter=DisentanglementReporter(
+        title="disentanglement",
+        points="codes_prediction",
+        factors="codes_label",
+        metrics={
+            "mig": MutualInformationGap(bins=20),
+            "modularity": Modularity(bins=20),
+            "tc": GaussianTotalCorrelation(),
+        },
+    ),
+)
+sos_grid_sampler = replace(
+    vae_grid_sampler,
+    reporter=replace(vae_grid_sampler.reporter, pixels=Raw()),
+)
+sos_interpolation_ends = Split(
+    of=Examples(dataset=sos_train_data, names=("image", "label")),
+    sizes=(VAE_INTERPOLATION_PAIRS, VAE_INTERPOLATION_PAIRS),
+    seed=42,
+)
+sos_interpolation_sampler = replace(
+    vae_interpolation_sampler,
+    feeds=(
+        Feed(
+            pool=Part(split=sos_interpolation_ends, number=0),
+            prefix="interp_from_",
+            shuffle=False,
+            padding=SOS_PADDING,
+        ),
+        Feed(
+            pool=Part(split=sos_interpolation_ends, number=1),
+            prefix="interp_to_",
+            shuffle=False,
+            padding=SOS_PADDING,
+        ),
+    ),
+    reporter=replace(vae_interpolation_sampler.reporter, pixels=Raw()),
+)
+SOS_BASELINE = replace(
+    VAE_BASELINE,
+    feeds=(sos_train_feed, sos_validation_feed, sos_test_feed),
+    calls=1_000,
+    log_title="sos_baseline",
+    samplers=(
+        sos_prior_sampler,
+        sos_latent_sampler,
+        sos_deformation_sampler,
+        sos_disentanglement_sampler,
+        sos_grid_sampler,
+        sos_interpolation_sampler,
+    ),
+)
+SOS_BASELINE_EVALUATION = replace(
+    VAE_BASELINE_EVALUATION,
+    feeds=(sos_test_feed,),
+    log_title="sos_baseline",
 )
 
 MEMSCAN_PIXELS = 28 * 28

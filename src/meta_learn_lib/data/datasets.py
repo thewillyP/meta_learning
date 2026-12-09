@@ -50,6 +50,41 @@ class Patches(Cut):
 
 
 @dataclass(frozen=True)
+class Region:
+    x_low: float
+    x_high: float
+    y_low: float
+    y_high: float
+
+
+@dataclass(frozen=True)
+class Centers: ...
+
+
+@dataclass(frozen=True)
+class Everywhere(Centers):
+    count: int
+
+
+@dataclass(frozen=True)
+class Outside(Centers):
+    region: Region
+    count: int
+
+
+@dataclass(frozen=True)
+class Inside(Centers):
+    region: Region
+    count: int
+
+
+@dataclass(frozen=True)
+class OnGrid(Centers):
+    region: Region
+    per_axis: int
+
+
+@dataclass(frozen=True)
 class Dataset: ...
 
 
@@ -66,6 +101,15 @@ class PriorDraws(Dataset):
     prior: Prior
     shape: tuple[int, ...]
     count: int
+    seed: int
+
+
+@dataclass(frozen=True)
+class Sos(Dataset):
+    grid_size: int
+    sigma_x: float
+    sigma_y: float
+    centers: Centers
     seed: int
 
 
@@ -178,6 +222,58 @@ def with_spurious_pixel(example: tuple[Image.Image, int]) -> tuple[Image.Image, 
     return Image.fromarray(pixels), label
 
 
+def inside(region: Region, points: np.ndarray) -> np.ndarray:
+    across = (region.x_low <= points[:, 0]) & (points[:, 0] <= region.x_high)
+    down = (region.y_low <= points[:, 1]) & (points[:, 1] <= region.y_high)
+    return across & down
+
+
+@overload
+def center_points(kind: Everywhere, grid_size: int, rng: np.random.Generator) -> np.ndarray:
+    return rng.uniform(0.0, grid_size, (kind.count, 2))
+
+
+@overload
+def center_points(kind: Inside, grid_size: int, rng: np.random.Generator) -> np.ndarray:
+    across = rng.uniform(kind.region.x_low, kind.region.x_high, kind.count)
+    down = rng.uniform(kind.region.y_low, kind.region.y_high, kind.count)
+    return np.stack([across, down], axis=1)
+
+
+@overload
+def center_points(kind: Outside, grid_size: int, rng: np.random.Generator) -> np.ndarray:
+    kept = np.empty((0, 2))
+    while len(kept) < kind.count:
+        candidates = rng.uniform(0.0, grid_size, (2 * kind.count, 2))
+        kept = np.concatenate([kept, candidates[~inside(kind.region, candidates)]])
+    return kept[: kind.count]
+
+
+@overload
+def center_points(kind: OnGrid, grid_size: int, rng: np.random.Generator) -> np.ndarray:
+    across = np.linspace(kind.region.x_low, kind.region.x_high, kind.per_axis)
+    down = np.linspace(kind.region.y_low, kind.region.y_high, kind.per_axis)
+    return np.stack(np.meshgrid(across, down, indexing="ij"), axis=-1).reshape(-1, 2)
+
+
+@overload
+def center_points(kind: Centers, grid_size: int, rng: np.random.Generator) -> np.ndarray:
+    raise TypeError(f"no center points for {type(kind).__name__}")
+
+
+@dispatch
+def center_points(kind: Centers, grid_size: int, rng: np.random.Generator) -> np.ndarray:
+    raise TypeError(f"no center points for {type(kind).__name__}")
+
+
+def cross(grid_size: int, sigma_x: float, sigma_y: float, center: np.ndarray) -> np.ndarray:
+    across, down = np.meshgrid(np.arange(grid_size), np.arange(grid_size), indexing="xy")
+    center_x, center_y = center
+    vertical = 0.5 * np.exp(-((across - center_x) ** 2) / (4 * sigma_x**2))
+    horizontal = 0.5 * np.exp(-((down - center_y) ** 2) / (4 * sigma_y**2))
+    return (vertical + horizontal)[None].astype(np.float32)
+
+
 @overload
 def load(kind: Mnist, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
     files = torchvision.datasets.MNIST(root=root, train=kind.train, download=True)
@@ -220,6 +316,14 @@ def load(kind: Grid, root: str, global_seed: int) -> grain.MapDataset[tuple[np.n
     every_axis = np.meshgrid(*([along_one_axis] * kind.dimensions), indexing="ij")
     points = np.stack(every_axis, axis=-1).reshape(-1, kind.dimensions).astype(np.float32)
     return grain.MapDataset.range(len(points)).map(lambda row: (points[row],))
+
+
+@overload
+def load(kind: Sos, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    rng = np.random.default_rng(fold_in(global_seed, zlib.crc32(b"sos"), kind.seed))
+    centers = center_points(kind.centers, kind.grid_size, rng).astype(np.float32)
+    examples = grain.MapDataset.range(len(centers))
+    return examples.map(lambda row: (cross(kind.grid_size, kind.sigma_x, kind.sigma_y, centers[row]), centers[row]))
 
 
 @overload

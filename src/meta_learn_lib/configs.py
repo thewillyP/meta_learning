@@ -32,7 +32,7 @@ from .data.pools import Examples, Part, Pool, Split
 from .language.layout import layout
 from .language.term import Term
 from .library.feedback import memory_scan
-from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source
+from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source, weighted
 from .library.learning_rules import rtrl
 from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
 from .library.optimizers import adam, projected, sgd
@@ -426,7 +426,7 @@ VAE_INTERPOLATION_STEPS = 10
 VAE_DISENTANGLEMENT_SAMPLES = 10_000
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
-VAE_OWN = VAE_MAPPED | {"loss", "resets"}
+VAE_OWN = VAE_MAPPED | {"loss", "reconstruction", "kl", "resets"}
 VAE_WEIGHTS = frozenset(
     {
         "encoder_conv1",
@@ -513,12 +513,14 @@ vae_divergence = paired(
     other=vae_image,
 ) >> kl_gaussian(
     prior=VAE_PRIOR,
-    weight=("beta", Constant(1.0)),
     mask_value=UNLABELED_MASK,
     reduction=PerExample(),
 )
 vae_example = vae_image >> vae_encoder >> halves() >> copy() >> (vae_reconstruction @ vae_divergence)
-vae_elbo = (masked_mean() @ masked_mean()) >> add()
+vae_elbo = (
+    (masked_mean() >> log("reconstruction"))
+    @ (masked_mean() >> log("kl") >> weighted(("beta", Constant(1.0))))
+) >> add()
 vae_training = batched_loss(
     example=vae_example,
     mapped=VAE_MAPPED,

@@ -2,18 +2,11 @@ from typing import Callable
 import jax
 import jax.numpy as jnp
 import optax
-from pyrsistent import pmap
 
 from ..backend.autodiff import R
-from ..category.lib_types import Proxy
-from ..category.writer import Writer, pure
-from ..choices.initializers import Init, initializer
 from ..choices.priors import GaussianPrior, Prior, log_density
 from ..choices.reductions import Reduction, counter
-from ..choices.starters import no_state
-from ..environment.env import Env, Log, Par, St
-from ..language.term import Cell, Lift
-from ..lib_types import PRNG, SCALAR
+from ..language.term import Lift
 
 
 def masked_sum(
@@ -91,55 +84,47 @@ def accuracy_with_integer_labels(
     return masked_sum(correct, lambda unmasked: unmasked, mask_value, reduction)
 
 
-def weighted_divergence[X](
+def masked_divergence[X](
     divergence: Callable[[X], jax.Array],
-    weight: tuple[str, Init],
     mask_value: float,
     reduction: Reduction,
-) -> Cell[tuple[X, jax.Array], tuple[jax.Array, jax.Array]]:
-    beta, kind = weight
+) -> Lift[tuple[X, jax.Array], tuple[jax.Array, jax.Array]]:
     count = counter(reduction)
 
-    def step(p: Par, s: St, x_and_target: tuple[X, jax.Array]) -> Writer[Log, tuple[St, tuple[jax.Array, jax.Array]]]:
+    def measured(x_and_target: tuple[X, jax.Array]) -> tuple[jax.Array, jax.Array]:
         x, y = x_and_target
         mask = jnp.any(y != mask_value)
         safe_x = jax.tree.map(lambda leaf: jnp.where(mask, leaf, 0.0), x)
-        error = jnp.where(mask, p.scalars[beta] * divergence(safe_x), 0.0)
-        return pure(Proxy[Log](), (s, (error, count(mask))))
+        return jnp.where(mask, divergence(safe_x), 0.0), count(mask)
 
-    def init(key: Callable[[str], PRNG]) -> Par:
-        return Env(scalars=pmap({beta: SCALAR(initializer(kind)(key(beta), ()))}))
-
-    return Cell(step, no_state(init))
+    return Lift(R(measured))
 
 
 def kl_gaussian(
     prior: GaussianPrior,
-    weight: tuple[str, Init],
     mask_value: float,
     reduction: Reduction,
-) -> Cell[tuple[tuple[jax.Array, jax.Array], jax.Array], tuple[jax.Array, jax.Array]]:
+) -> Lift[tuple[tuple[jax.Array, jax.Array], jax.Array], tuple[jax.Array, jax.Array]]:
     def divergence(posterior: tuple[jax.Array, jax.Array]) -> jax.Array:
         mu, log_var = posterior
         spread = (jnp.exp(log_var) + (mu - prior.mu) ** 2) / jnp.exp(prior.log_var)
         return -0.5 * jnp.sum(1 + log_var - prior.log_var - spread)
 
-    return weighted_divergence(divergence, weight, mask_value, reduction)
+    return masked_divergence(divergence, mask_value, reduction)
 
 
 def kl_sampled(
     prior: Prior,
-    weight: tuple[str, Init],
     mask_value: float,
     reduction: Reduction,
-) -> Cell[tuple[tuple[jax.Array, jax.Array], jax.Array], tuple[jax.Array, jax.Array]]:
+) -> Lift[tuple[tuple[jax.Array, jax.Array], jax.Array], tuple[jax.Array, jax.Array]]:
     log_p = log_density(prior)
 
     def divergence(sample: tuple[jax.Array, jax.Array]) -> jax.Array:
         z, log_q_z = sample
         return log_q_z - log_p(z)
 
-    return weighted_divergence(divergence, weight, mask_value, reduction)
+    return masked_divergence(divergence, mask_value, reduction)
 
 
 def masked_mean() -> Lift[tuple[jax.Array, jax.Array], jax.Array]:

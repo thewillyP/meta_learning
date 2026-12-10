@@ -54,6 +54,18 @@ def bias(shape: tuple[int, ...], offset: tuple[str, Init]) -> Cell[jax.Array, ja
     return Cell(step, no_state(init))
 
 
+def weighted(weight: tuple[str, Init]) -> Cell[jax.Array, jax.Array]:
+    name, kind = weight
+
+    def step(p: Par, s: St, x: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
+        return pure(Proxy[Log](), (s, p.scalars[name] * x))
+
+    def init(key: Callable[[str], PRNG]) -> Par:
+        return Env(scalars=pmap({name: SCALAR(initializer(kind)(key(name), ()))}))
+
+    return Cell(step, no_state(init))
+
+
 def norm(n: int, layer: tuple[str, Norm]) -> Cell[jax.Array, jax.Array]:
     name, kind = layer
 

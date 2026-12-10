@@ -29,6 +29,7 @@ from .data.datasets import (
 )
 from .data.feed import Feed
 from .data.pools import Examples, Part, Pool, Split
+from .language.layout import layout
 from .language.term import Term
 from .library.feedback import memory_scan
 from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source
@@ -88,16 +89,52 @@ def held_out_pass[X, Y](
     )
 
 
+def pooled_pass[X, Y](
+    body: Term[X, Y],
+    batches: int,
+    reduce: Term[Y, jax.Array],
+    trained: tuple[frozenset[str], Start],
+    to_reset: frozenset[str],
+    prng: str,
+    own: frozenset[str],
+    prefix: str,
+) -> Term[X, jax.Array]:
+    return (
+        validation(
+            body=body,
+            trained=trained,
+            to_reset=to_reset,
+            prng=prng,
+        ).scan(
+            to_scan=frozenset(layout(body)),
+            length=batches,
+        )
+        >> reduce
+        >> log("loss")
+    ).rename(
+        prefixed(
+            names=own,
+            prefix=prefix,
+        )
+    )
+
+
 def train_validation_test(
     train_and_validation: Pool,
     test: Pool,
     sizes: tuple[int, int],
+    test_size: int,
     seed: int,
     padding: Mapping[str, float],
 ) -> tuple[Feed, ...]:
     cut_in_two = Split(
         of=train_and_validation,
         sizes=sizes,
+        seed=seed,
+    )
+    cut_to_size = Split(
+        of=test,
+        sizes=(test_size,),
         seed=seed,
     )
     return (
@@ -114,7 +151,7 @@ def train_validation_test(
             padding=padding,
         ),
         Feed(
-            pool=test,
+            pool=Part(split=cut_to_size, number=0),
             prefix="test_",
             shuffle=True,
             padding=padding,
@@ -128,7 +165,9 @@ RNN32_CLASSES = 10
 RNN32_HIDDEN = 32
 RNN32_TRAIN_BATCH = 100
 RNN32_VALIDATION_BATCH = 100
+RNN32_TEST_POOL = 10_000
 RNN32_TEST_BATCH = 100
+RNN32_TEST_BATCHES = math.ceil(RNN32_TEST_POOL / RNN32_TEST_BATCH)
 RNN32_TRACE_SAMPLES = 8
 RNN32_WEIGHTS = frozenset({"W", "U", "b", "V", "c"})
 RNN32_MAPPED = frozenset({"x", "tgt", "h"})
@@ -249,6 +288,19 @@ rnn32_tested = held_out_pass(
     own=RNN32_OWN,
     prefix="test_",
 )
+rnn32_evaluated = pooled_pass(
+    body=rnn32_example.batch(
+        to_map=RNN32_MAPPED,
+        size=RNN32_TEST_BATCH,
+    ),
+    batches=RNN32_TEST_BATCHES,
+    reduce=masked_mean(),
+    trained=(RNN32_WEIGHTS, Fresh()),
+    to_reset=RNN32_CARRIED,
+    prng="resets",
+    own=RNN32_OWN,
+    prefix="test_",
+)
 rnn32_meta = projected(
     opt=adam(
         trained=(frozenset({"lr"}), Fresh()),
@@ -275,6 +327,7 @@ rnn32_train_feed, rnn32_validation_feed, rnn32_test_feed = train_validation_test
     train_and_validation=Examples(dataset=rnn32_train_data, names=("x", "tgt")),
     test=Examples(dataset=replace(rnn32_train_data, train=False), names=("x", "tgt")),
     sizes=(50_000, 10_000),
+    test_size=RNN32_TEST_POOL,
     seed=1,
     padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
 )
@@ -349,9 +402,9 @@ OHO_RNN32 = Experiment(
 )
 OHO_RNN32_EVALUATION = replace(
     OHO_RNN32,
-    program=rnn32_tested,
+    program=rnn32_evaluated,
     feeds=(rnn32_test_feed,),
-    steps_per_call=100,
+    steps_per_call=1,
     calls=1,
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,
@@ -362,7 +415,9 @@ VAE_LATENT = 2
 VAE_PRIOR = GaussianPrior(mu=0.0, log_var=0.0)
 VAE_TRAIN_BATCH = 1000
 VAE_VALIDATION_BATCH = 1000
+VAE_TEST_POOL = 10_000
 VAE_TEST_BATCH = 1000
+VAE_TEST_BATCHES = math.ceil(VAE_TEST_POOL / VAE_TEST_BATCH)
 VAE_PRIOR_SAMPLES = 8
 VAE_LATENT_SAMPLES = 512
 VAE_GRID_PER_AXIS = 10
@@ -515,6 +570,19 @@ vae_tested = held_out_pass(
     own=VAE_OWN,
     prefix="test_",
 )
+vae_evaluated = pooled_pass(
+    body=vae_example.batch(
+        to_map=VAE_MAPPED,
+        size=VAE_TEST_BATCH,
+    ),
+    batches=VAE_TEST_BATCHES,
+    reduce=vae_elbo,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=VAE_OWN,
+    prefix="test_",
+)
 vae_baseline = vae_tested >> drop() >> vae_train_step >> vae_held_out >> drop()
 vae_train_data = Mnist(
     train=True,
@@ -526,6 +594,7 @@ vae_train_feed, vae_validation_feed, vae_test_feed = train_validation_test(
     train_and_validation=Examples(dataset=vae_train_data, names=("image", "label")),
     test=Examples(dataset=replace(vae_train_data, train=False), names=("image", "label")),
     sizes=(50_000, 10_000),
+    test_size=VAE_TEST_POOL,
     seed=1,
     padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
 )
@@ -807,9 +876,9 @@ VAE_BASELINE = Experiment(
 )
 VAE_BASELINE_EVALUATION = replace(
     VAE_BASELINE,
-    program=vae_tested,
+    program=vae_evaluated,
     feeds=(vae_test_feed,),
-    steps_per_call=10,
+    steps_per_call=1,
     calls=1,
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,
@@ -837,7 +906,7 @@ sos_validation_data = replace(
 )
 sos_test_data = replace(
     sos_train_data,
-    centers=Everywhere(count=10_000),
+    centers=Everywhere(count=VAE_TEST_POOL),
     seed=2,
 )
 sos_train_feed = Feed(
@@ -1084,7 +1153,9 @@ MEMSCAN_CELL = 8
 MEMSCAN_CLASSES = 10
 MEMSCAN_TRAIN_BATCH = 100
 MEMSCAN_VALIDATION_BATCH = 100
+MEMSCAN_TEST_POOL = 10_000
 MEMSCAN_TEST_BATCH = 100
+MEMSCAN_TEST_BATCHES = math.ceil(MEMSCAN_TEST_POOL / MEMSCAN_TEST_BATCH)
 MEMSCAN_WEIGHTS = frozenset({"lstm", "V", "c"})
 MEMSCAN_MAPPED = frozenset({"x", "tgt", "h", "cell", "M"})
 MEMSCAN_CARRIED = frozenset({"h", "cell", "M"})
@@ -1188,6 +1259,19 @@ memscan_tested = held_out_pass(
     own=MEMSCAN_OWN,
     prefix="test_",
 )
+memscan_evaluated = pooled_pass(
+    body=memscan_example.batch(
+        to_map=MEMSCAN_MAPPED,
+        size=MEMSCAN_TEST_BATCH,
+    ),
+    batches=MEMSCAN_TEST_BATCHES,
+    reduce=masked_mean(),
+    trained=(MEMSCAN_WEIGHTS, Fresh()),
+    to_reset=MEMSCAN_CARRIED,
+    prng="resets",
+    own=MEMSCAN_OWN,
+    prefix="test_",
+)
 memscan_tiny = memscan_tested >> drop() >> memscan_train_step >> memscan_held_out >> drop()
 memscan_train_data = Mnist(
     train=True,
@@ -1199,6 +1283,7 @@ memscan_train_feed, memscan_validation_feed, memscan_test_feed = train_validatio
     train_and_validation=Examples(dataset=memscan_train_data, names=("x", "tgt")),
     test=Examples(dataset=replace(memscan_train_data, train=False), names=("x", "tgt")),
     sizes=(50_000, 10_000),
+    test_size=MEMSCAN_TEST_POOL,
     seed=1,
     padding={"x": UNLABELED_MASK, "tgt": LABEL_MASK},
 )
@@ -1221,9 +1306,9 @@ MEMSCAN_TINY = Experiment(
 )
 MEMSCAN_TINY_EVALUATION = replace(
     MEMSCAN_TINY,
-    program=memscan_tested,
+    program=memscan_evaluated,
     feeds=(memscan_test_feed,),
-    steps_per_call=100,
+    steps_per_call=1,
     calls=1,
     must_stay_finite=frozenset({"test_loss"}),
     checkpoint_every=0,

@@ -1,4 +1,5 @@
 from dataclasses import replace
+from functools import reduce
 from typing import Callable
 import equinox as eqx
 import jax
@@ -13,10 +14,11 @@ from ..category.lib_types import Proxy
 from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
 from ..category.writer import pure
+from ..choices.step_changes import StepChange, step_change
 from ..environment.env import Env, Log, Par, St
 from ..environment.learning_rule import LearningRule
 from ..environment.origin import Origin
-from ..environment.record import keep_left, restrict_keys, without_keys
+from ..environment.record import keep_left, over_keys, restrict_keys, without_keys
 from ..lib_types import JACOBIAN, PRNG
 from ..utility.distributions import SAMPLER
 from ..utility.util import Vector, to_vector, zero_cotangent_like
@@ -264,3 +266,33 @@ def rflo[X, Y](targets: frozenset[str], states: frozenset[str], influence: str, 
         return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
 
     return replace(rtrl(targets, states, influence), on_cell=on_cell)
+
+
+def changed[X, Y](
+    rule: LearningRule[X, Y],
+    states: frozenset[str],
+    changes: tuple[StepChange, ...],
+) -> LearningRule[X, Y]:
+    scale, shift = reduce(lambda so_far, change: step_change(change)(*so_far), changes, (1.0, 0.0))
+    only_states = restrict_keys(states)
+
+    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        merge = cell.step.monoid.mappend
+
+        @do()
+        def run(params_state_x: tuple[Par, tuple[St, X]]):
+            (next_state, y), pull_back = yield from cell.step.arrow.run(params_state_x)
+
+            @do()
+            def backward(grads: tuple[St, Y]):
+                grad_next_state, grad_y = grads
+                scaled = over_keys(states, lambda entry: jax.tree.map(lambda g: scale * g, entry))(grad_next_state)
+                grad_params, (grad_state, grad_x) = yield from pull_back((scaled, grad_y))
+                kept = jax.tree.map(lambda g: shift * g, only_states(grad_next_state))
+                return pure(Proxy[Log](), (grad_params, (merge(grad_state, kept), grad_x)))
+
+            return pure(Proxy[Log](), ((next_state, y), backward))
+
+        return rule.on_cell(Mealy(ParaLens(Lens(run), cell.step.monoid)))
+
+    return replace(rule, on_cell=on_cell)

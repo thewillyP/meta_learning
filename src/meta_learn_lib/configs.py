@@ -1034,30 +1034,47 @@ sos_latent_points = held_out_pass(
     own=frozenset({"image", "label", "prediction", "resets"}),
     prefix="latent_",
 )
-sos_latent_sampler = Sampler(
-    program=sos_latent_points,
-    feeds=(
-        Feed(
-            pool=Part(
-                split=Split(
-                    of=Examples(dataset=sos_train_data, names=("image", "label")),
-                    sizes=(VAE_LATENT_SAMPLES,),
-                    seed=42,
+
+
+def sos_latent_sampler(dataset: Sos, title: str) -> Sampler:
+    return Sampler(
+        program=sos_latent_points,
+        feeds=(
+            Feed(
+                pool=Part(
+                    split=Split(
+                        of=Examples(dataset=dataset, names=("image", "label")),
+                        sizes=(VAE_LATENT_SAMPLES,),
+                        seed=42,
+                    ),
+                    number=0,
                 ),
-                number=0,
+                prefix="latent_",
+                shuffle=False,
+                padding=SOS_PADDING,
             ),
-            prefix="latent_",
-            shuffle=False,
-            padding=SOS_PADDING,
         ),
-    ),
-    every=10,
-    new_draws_each_time=False,
-    reporter=UmapReporter(
-        title="vae_latent",
-        points="latent_prediction",
-        labels="latent_label",
-    ),
+        every=10,
+        new_draws_each_time=False,
+        reporter=UmapReporter(
+            title=title,
+            points="latent_prediction",
+            labels="latent_label",
+        ),
+    )
+
+
+sos_train_latent_sampler = sos_latent_sampler(
+    dataset=sos_train_data,
+    title="train_vae_latent",
+)
+sos_validation_latent_sampler = sos_latent_sampler(
+    dataset=sos_validation_data,
+    title="val_vae_latent",
+)
+sos_test_latent_sampler = sos_latent_sampler(
+    dataset=sos_test_data,
+    title="test_vae_latent",
 )
 sos_deformation_points = held_out_pass(
     body=(
@@ -1117,35 +1134,52 @@ sos_disentanglement_codes = held_out_pass(
     own=frozenset({"image", "label", "prediction", "resets"}),
     prefix="codes_",
 )
-sos_disentanglement_sampler = Sampler(
-    program=sos_disentanglement_codes,
-    feeds=(
-        Feed(
-            pool=Part(
-                split=Split(
-                    of=Examples(dataset=sos_train_data, names=("image", "label")),
-                    sizes=(VAE_DISENTANGLEMENT_SAMPLES,),
-                    seed=42,
+
+
+def sos_disentanglement_sampler(dataset: Sos, title: str) -> Sampler:
+    return Sampler(
+        program=sos_disentanglement_codes,
+        feeds=(
+            Feed(
+                pool=Part(
+                    split=Split(
+                        of=Examples(dataset=dataset, names=("image", "label")),
+                        sizes=(VAE_DISENTANGLEMENT_SAMPLES,),
+                        seed=42,
+                    ),
+                    number=0,
                 ),
-                number=0,
+                prefix="codes_",
+                shuffle=False,
+                padding=SOS_PADDING,
             ),
-            prefix="codes_",
-            shuffle=False,
-            padding=SOS_PADDING,
         ),
-    ),
-    every=10,
-    new_draws_each_time=False,
-    reporter=DisentanglementReporter(
-        title="disentanglement",
-        points="codes_prediction",
-        factors="codes_label",
-        metrics={
-            "mig": MutualInformationGap(bins=20),
-            "modularity": Modularity(bins=20),
-            "tc": GaussianTotalCorrelation(),
-        },
-    ),
+        every=10,
+        new_draws_each_time=False,
+        reporter=DisentanglementReporter(
+            title=title,
+            points="codes_prediction",
+            factors="codes_label",
+            metrics={
+                "mig": MutualInformationGap(bins=20),
+                "modularity": Modularity(bins=20),
+                "tc": GaussianTotalCorrelation(),
+            },
+        ),
+    )
+
+
+sos_train_disentanglement_sampler = sos_disentanglement_sampler(
+    dataset=sos_train_data,
+    title="train_disentanglement",
+)
+sos_validation_disentanglement_sampler = sos_disentanglement_sampler(
+    dataset=sos_validation_data,
+    title="val_disentanglement",
+)
+sos_test_disentanglement_sampler = sos_disentanglement_sampler(
+    dataset=sos_test_data,
+    title="test_disentanglement",
 )
 sos_grid_sampler = replace(
     vae_grid_sampler,
@@ -1209,9 +1243,13 @@ SOS_BASELINE = replace(
     log_title="sos_baseline",
     samplers=(
         sos_prior_sampler,
-        sos_latent_sampler,
+        sos_train_latent_sampler,
+        sos_validation_latent_sampler,
+        sos_test_latent_sampler,
         sos_deformation_sampler,
-        sos_disentanglement_sampler,
+        sos_train_disentanglement_sampler,
+        sos_validation_disentanglement_sampler,
+        sos_test_disentanglement_sampler,
         sos_grid_sampler,
         sos_interpolation_sampler,
     ),

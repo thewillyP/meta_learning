@@ -8,8 +8,10 @@ from .choices.clips import HardClip
 from .choices.initializers import Constant, LecunNormal, Zeros
 from .choices.norms import GroupNorm, NoNorm
 from .choices.priors import GaussianPrior
+from .choices.products import Relative
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
+from .choices.step_changes import Damped, Mixed
 from .data.constants import MNIST_MEAN, MNIST_STD
 from .data.datasets import (
     Everywhere,
@@ -33,7 +35,7 @@ from .language.layout import layout
 from .language.term import Term
 from .library.feedback import memory_scan
 from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source, weighted
-from .library.learning_rules import rtrl
+from .library.learning_rules import changed, finite_difference, rtrl
 from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
 from .library.optimizers import adam, projected, sgd
 from .library.reparametrizations import gradient_clip
@@ -249,10 +251,20 @@ rnn32_train_step = (
 ).learn(rnn32_inner)
 rnn32_tracked = (
     rnn32_train_step.gradient(
-        rtrl(
-            targets=frozenset({"lr"}),
-            states=rnn32_inner.state,
-            influence="influence_of_lr",
+        finite_difference(
+            rule=changed(
+                rule=rtrl(
+                    targets=frozenset({"lr"}),
+                    states=rnn32_inner.state,
+                    influence="influence_of_lr",
+                ),
+                changes=(
+                    Damped(mu=1e-4),
+                    Mixed(beta=0.01),
+                ),
+            ),
+            epsilon=1e-3,
+            step=Relative(),
         )
     )
     .reset(

@@ -713,30 +713,47 @@ vae_latent_points = held_out_pass(
     own=frozenset({"image", "label", "prediction", "resets"}),
     prefix="latent_",
 )
-vae_latent_sampler = Sampler(
-    program=vae_latent_points,
-    feeds=(
-        Feed(
-            pool=Part(
-                split=Split(
-                    of=Examples(dataset=vae_train_data, names=("image", "label")),
-                    sizes=(VAE_LATENT_SAMPLES,),
-                    seed=42,
+
+
+def vae_latent_sampler(pool: Pool, title: str) -> Sampler:
+    return Sampler(
+        program=vae_latent_points,
+        feeds=(
+            Feed(
+                pool=Part(
+                    split=Split(
+                        of=pool,
+                        sizes=(VAE_LATENT_SAMPLES,),
+                        seed=42,
+                    ),
+                    number=0,
                 ),
-                number=0,
+                prefix="latent_",
+                shuffle=False,
+                padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
             ),
-            prefix="latent_",
-            shuffle=False,
-            padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
         ),
-    ),
-    every=10,
-    new_draws_each_time=False,
-    reporter=UmapReporter(
-        title="vae_latent",
-        points="latent_prediction",
-        labels="latent_label",
-    ),
+        every=10,
+        new_draws_each_time=False,
+        reporter=UmapReporter(
+            title=title,
+            points="latent_prediction",
+            labels="latent_label",
+        ),
+    )
+
+
+vae_train_latent_sampler = vae_latent_sampler(
+    pool=vae_train_feed.pool,
+    title="train_vae_latent",
+)
+vae_validation_latent_sampler = vae_latent_sampler(
+    pool=vae_validation_feed.pool,
+    title="val_vae_latent",
+)
+vae_test_latent_sampler = vae_latent_sampler(
+    pool=vae_test_feed.pool,
+    title="test_vae_latent",
 )
 vae_latent_grid = held_out_pass(
     body=(
@@ -869,31 +886,48 @@ vae_disentanglement_codes = held_out_pass(
     own=frozenset({"image", "label", "prediction", "resets"}),
     prefix="codes_",
 )
-vae_disentanglement_sampler = Sampler(
-    program=vae_disentanglement_codes,
-    feeds=(
-        Feed(
-            pool=Part(
-                split=Split(
-                    of=Examples(dataset=vae_train_data, names=("image", "label")),
-                    sizes=(VAE_DISENTANGLEMENT_SAMPLES,),
-                    seed=42,
+
+
+def vae_disentanglement_sampler(pool: Pool, title: str) -> Sampler:
+    return Sampler(
+        program=vae_disentanglement_codes,
+        feeds=(
+            Feed(
+                pool=Part(
+                    split=Split(
+                        of=pool,
+                        sizes=(VAE_DISENTANGLEMENT_SAMPLES,),
+                        seed=42,
+                    ),
+                    number=0,
                 ),
-                number=0,
+                prefix="codes_",
+                shuffle=False,
+                padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
             ),
-            prefix="codes_",
-            shuffle=False,
-            padding={"image": UNLABELED_MASK, "label": LABEL_MASK},
         ),
-    ),
-    every=10,
-    new_draws_each_time=False,
-    reporter=DisentanglementReporter(
-        title="disentanglement",
-        points="codes_prediction",
-        factors="codes_label",
-        metrics={"tc": GaussianTotalCorrelation()},
-    ),
+        every=10,
+        new_draws_each_time=False,
+        reporter=DisentanglementReporter(
+            title=title,
+            points="codes_prediction",
+            factors="codes_label",
+            metrics={"tc": GaussianTotalCorrelation()},
+        ),
+    )
+
+
+vae_train_disentanglement_sampler = vae_disentanglement_sampler(
+    pool=vae_train_feed.pool,
+    title="train_disentanglement",
+)
+vae_validation_disentanglement_sampler = vae_disentanglement_sampler(
+    pool=vae_validation_feed.pool,
+    title="val_disentanglement",
+)
+vae_test_disentanglement_sampler = vae_disentanglement_sampler(
+    pool=vae_test_feed.pool,
+    title="test_disentanglement",
 )
 VAE_BASELINE = Experiment(
     program=vae_baseline,
@@ -915,10 +949,14 @@ VAE_BASELINE = Experiment(
     ),
     samplers=(
         vae_prior_sampler,
-        vae_latent_sampler,
+        vae_train_latent_sampler,
+        vae_validation_latent_sampler,
+        vae_test_latent_sampler,
         vae_grid_sampler,
         vae_interpolation_sampler,
-        vae_disentanglement_sampler,
+        vae_train_disentanglement_sampler,
+        vae_validation_disentanglement_sampler,
+        vae_test_disentanglement_sampler,
     ),
 )
 VAE_BASELINE_EVALUATION = replace(

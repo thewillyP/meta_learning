@@ -7,7 +7,9 @@ from ..backend.combinators import batch, borrow, learn, reset, scan
 from ..category.lib_types import Proxy
 from ..category.mealy import Mealy, lift
 from ..category.writer import Writer, pure
+from ..choices.products import Exact
 from ..environment.env import Env
+from ..environment.learning_rule import RuleInput
 from ..environment.record import recordwise, rename
 from ..utility.util import by_name
 from .init import start
@@ -81,7 +83,13 @@ def build[X, Y](t: Borrow[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
 
 @overload
 def build[X, Y](t: Gradient[X, Y]) -> Mealy[Env, Env, Env, Env, Env, X, X, Y, Y]:
-    return t.learning_rule.on_cell(build(t.cell))
+    return t.learning_rule.on_cell(
+        RuleInput(
+            cell=build(t.cell),
+            changes=(),
+            product=Exact(),
+        )
+    )
 
 
 @overload

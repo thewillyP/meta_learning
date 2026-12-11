@@ -14,11 +14,12 @@ from ..category.lib_types import Proxy
 from ..category.mealy import Mealy
 from ..category.paralens import ParaLens
 from ..category.writer import pure
+from ..choices.products import Exact, FiniteDifference, ProbeStep, probe_step
 from ..choices.step_changes import StepChange, step_change
 from ..environment.env import Env, Log, Par, St
-from ..environment.learning_rule import LearningRule
+from ..environment.learning_rule import LearningRule, RuleInput
 from ..environment.origin import Origin
-from ..environment.record import keep_left, over_keys, restrict_keys, without_keys
+from ..environment.record import keep_left, restrict_keys, without_keys
 from ..lib_types import JACOBIAN, PRNG
 from ..utility.distributions import SAMPLER
 from ..utility.util import Vector, to_vector, zero_cotangent_like
@@ -37,7 +38,7 @@ def immediate_influence(
 
 
 def rtrl_like[X, Y](
-    cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y],
+    rule_input: RuleInput[X, Y],
     targets: frozenset[str],
     states: frozenset[str],
     influence: frozenset[str],
@@ -52,6 +53,7 @@ def rtrl_like[X, Y](
     ],
     grad_through_influence: Callable[[Par, St, Y, jax.Array, St], jax.Array],
 ) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+    cell = rule_input.cell
     merge = cell.step.monoid.mappend
     only_targets = restrict_keys(targets)
     without_targets = without_keys(targets)
@@ -60,6 +62,10 @@ def rtrl_like[X, Y](
     only_influence = restrict_keys(influence)
     without_influence = without_keys(influence)
     only_states_and_influence = restrict_keys(states | influence)
+    scale, shift = reduce(lambda so_far, change: step_change(change)(*so_far), rule_input.changes, (1.0, 0.0))
+
+    def changed_credit[T](credit: T) -> tuple[T, T]:
+        return jax.tree.map(lambda g: scale * g, credit), jax.tree.map(lambda g: shift * g, credit)
 
     @do()
     def run(params_state_x: tuple[Par, tuple[St, X]]):
@@ -68,29 +74,62 @@ def rtrl_like[X, Y](
         influence_state = only_influence(whole_state)
         _, vec_to_tracked = jax.flatten_util.ravel_pytree(eqx.filter(only_states(cell_state), eqx.is_inexact_array))
         _, vec_to_target = jax.flatten_util.ravel_pytree(eqx.filter(only_targets(params), eqx.is_inexact_array))
-        (next_cell_state, y), pull_back = yield from cell.step.arrow.run((params, (cell_state, x)))
+        (next_cell_state, y), cell_pull_back = yield from cell.step.arrow.run((params, (cell_state, x)))
+
+        @do()
+        def pull_back(grads: tuple[St, Y]):
+            grad_next_state, grad_y = grads
+            grad_into_cell, grad_around_cell = changed_credit(only_states(grad_next_state))
+            grad_next_into_cell = merge(without_states(grad_next_state), grad_into_cell)
+            grad_params, (grad_state, grad_x) = yield from cell_pull_back((grad_next_into_cell, grad_y))
+            return pure(Proxy[Log](), (grad_params, (merge(grad_state, grad_around_cell), grad_x)))
+
         zero_other_params = zero_cotangent_like(without_targets(params))
         zero_untracked_state = zero_cotangent_like(without_states(cell_state))
         zero_untracked_next_state = zero_cotangent_like(without_states(next_cell_state))
         zero_x = zero_cotangent_like(x)
         zero_y = zero_cotangent_like(y)
-        push_forward = jax.linear_transpose(
-            lambda grads: pull_back(grads).value,
-            zero_cotangent_like((next_cell_state, y)),
-        )
-
-        def delta_through_step(delta_targets: jax.Array, delta_tracked: jax.Array) -> jax.Array:
-            delta_params = merge(zero_other_params, vec_to_target(delta_targets))
-            delta_cell_state = merge(vec_to_tracked(delta_tracked), zero_untracked_state)
-            ((delta_next_state, _),) = push_forward((delta_params, (delta_cell_state, zero_x)))
-            delta_next_tracked, _ = jax.flatten_util.ravel_pytree(only_states(delta_next_state))
-            return delta_next_tracked
 
         def grad_through_step(grad_next_tracked: jax.Array) -> jax.Array:
             grad_next_cell_state = merge(vec_to_tracked(grad_next_tracked), zero_untracked_next_state)
             grad_params, _ = pull_back((grad_next_cell_state, zero_y)).value
             grad_targets, _ = jax.flatten_util.ravel_pytree(only_targets(grad_params))
             return grad_targets
+
+        match rule_input.product:
+            case Exact():
+                push_forward = jax.linear_transpose(
+                    lambda grads: pull_back(grads).value,
+                    zero_cotangent_like((next_cell_state, y)),
+                )
+
+                def exact_through_step(delta_targets: jax.Array, delta_tracked: jax.Array) -> jax.Array:
+                    delta_params = merge(zero_other_params, vec_to_target(delta_targets))
+                    delta_cell_state = merge(vec_to_tracked(delta_tracked), zero_untracked_state)
+                    ((delta_next_state, _),) = push_forward((delta_params, (delta_cell_state, zero_x)))
+                    delta_next_tracked, _ = jax.flatten_util.ravel_pytree(only_states(delta_next_state))
+                    return delta_next_tracked
+
+                delta_through_step = exact_through_step
+            case FiniteDifference(epsilon, step):
+                tracked = to_vector(only_states(cell_state))
+                from_targets = jax.linear_transpose(grad_through_step, tracked.vector)
+                changed_delta = jax.linear_transpose(changed_credit, tracked.vector)
+
+                def step_from(tracked_vector: jax.Array) -> jax.Array:
+                    probed_state = keep_left(tracked.to_param(tracked_vector), cell_state)
+                    (probed_next_state, _), _ = cell.step.arrow.run((params, (probed_state, x))).value
+                    return to_vector(only_states(probed_next_state)).vector
+
+                def finite_through_step(delta_targets: jax.Array, delta_tracked: jax.Array) -> jax.Array:
+                    h = probe_step(step)(epsilon, tracked.vector, delta_tracked)
+                    ahead = step_from(tracked.vector + h * delta_tracked)
+                    behind = step_from(tracked.vector - h * delta_tracked)
+                    (delta_from_tracked,) = changed_delta(((ahead - behind) / (2 * h), delta_tracked))
+                    (delta_from_targets,) = from_targets(delta_targets)
+                    return delta_from_targets + delta_from_tracked
+
+                delta_through_step = finite_through_step
 
         next_influence_state = update_influence(params, delta_through_step, grad_through_step, influence_state)
 
@@ -166,8 +205,8 @@ def rtrl[X, Y](targets: frozenset[str], states: frozenset[str], influence: str) 
     ) -> jax.Array:
         return grad_tracked @ influence_state.influences[influence]
 
-    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
-        return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+    def on_cell(rule_input: RuleInput[X, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(rule_input, targets, states, frozenset({influence}), update_influence, grad_through_influence)
 
     def gradient_memory_origin(start_cell: Callable[[Par, Callable[[str], PRNG]], St]) -> Origin:
         def start(p: Par, key: Callable[[str], PRNG]) -> St:
@@ -220,8 +259,8 @@ def uoro[X, Y](
         A0, B0 = influence_state.uoros[aux]
         return (grad_tracked @ A0) * B0
 
-    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
-        return rtrl_like(cell, targets, states, frozenset({aux, prng}), update_influence, grad_through_influence)
+    def on_cell(rule_input: RuleInput[X, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(rule_input, targets, states, frozenset({aux, prng}), update_influence, grad_through_influence)
 
     def gradient_memory_origin(start_cell: Callable[[Par, Callable[[str], PRNG]], St]) -> Origin:
         def start(p: Par, key: Callable[[str], PRNG]) -> St:
@@ -262,37 +301,29 @@ def rflo[X, Y](targets: frozenset[str], states: frozenset[str], influence: str, 
         grad_output, _ = jax.flatten_util.ravel_pytree(grad_y)
         return (1 - alpha) * ((grad_next_tracked + grad_output) @ influence_state.influences[influence])
 
-    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
-        return rtrl_like(cell, targets, states, frozenset({influence}), update_influence, grad_through_influence)
+    def on_cell(rule_input: RuleInput[X, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(rule_input, targets, states, frozenset({influence}), update_influence, grad_through_influence)
 
     return replace(rtrl(targets, states, influence), on_cell=on_cell)
 
 
-def changed[X, Y](
-    rule: LearningRule[X, Y],
-    states: frozenset[str],
-    changes: tuple[StepChange, ...],
-) -> LearningRule[X, Y]:
-    scale, shift = reduce(lambda so_far, change: step_change(change)(*so_far), changes, (1.0, 0.0))
-    only_states = restrict_keys(states)
+def changed[X, Y](rule: LearningRule[X, Y], changes: tuple[StepChange, ...]) -> LearningRule[X, Y]:
+    return replace(
+        rule,
+        on_cell=lambda rule_input: rule.on_cell(replace(rule_input, changes=rule_input.changes + changes)),
+    )
 
-    def on_cell(cell: Mealy[Log, Par, Par, St, St, X, X, Y, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
-        merge = cell.step.monoid.mappend
 
-        @do()
-        def run(params_state_x: tuple[Par, tuple[St, X]]):
-            (next_state, y), pull_back = yield from cell.step.arrow.run(params_state_x)
-
-            @do()
-            def backward(grads: tuple[St, Y]):
-                grad_next_state, grad_y = grads
-                scaled = over_keys(states, lambda entry: jax.tree.map(lambda g: scale * g, entry))(grad_next_state)
-                grad_params, (grad_state, grad_x) = yield from pull_back((scaled, grad_y))
-                kept = jax.tree.map(lambda g: shift * g, only_states(grad_next_state))
-                return pure(Proxy[Log](), (grad_params, (merge(grad_state, kept), grad_x)))
-
-            return pure(Proxy[Log](), ((next_state, y), backward))
-
-        return rule.on_cell(Mealy(ParaLens(Lens(run), cell.step.monoid)))
-
-    return replace(rule, on_cell=on_cell)
+def finite_difference[X, Y](rule: LearningRule[X, Y], epsilon: float, step: ProbeStep) -> LearningRule[X, Y]:
+    return replace(
+        rule,
+        on_cell=lambda rule_input: rule.on_cell(
+            replace(
+                rule_input,
+                product=FiniteDifference(
+                    epsilon=epsilon,
+                    step=step,
+                ),
+            )
+        ),
+    )

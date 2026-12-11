@@ -322,6 +322,40 @@ def rflo[X, Y](targets: frozenset[str], states: frozenset[str], influence: str, 
     return replace(rtrl(targets, states, influence), on_cell=on_cell)
 
 
+def truncated[X, Y](states: frozenset[str]) -> LearningRule[X, Y]:
+    targets = frozenset[str]()
+
+    def update_influence(
+        params: Par,
+        push: Callable[[jax.Array, jax.Array], jax.Array],
+        row: Callable[[jax.Array], jax.Array],
+        influence_state: St,
+    ) -> St:
+        return influence_state
+
+    def grad_through_influence(
+        params: Par,
+        grad_next_state: St,
+        grad_y: Y,
+        grad_tracked: jax.Array,
+        influence_state: St,
+    ) -> jax.Array:
+        return jnp.zeros(0)
+
+    def on_cell(rule_input: RuleInput[X, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        return rtrl_like(rule_input, targets, states, frozenset(), update_influence, grad_through_influence)
+
+    def gradient_memory_origin(start_cell: Callable[[Par, Callable[[str], PRNG]], St]) -> Origin:
+        return Origin(lambda key: Env(), lambda p, key: Env())
+
+    return LearningRule(
+        targets=targets,
+        states=states,
+        on_cell=on_cell,
+        gradient_memory_origin=gradient_memory_origin,
+    )
+
+
 def changed[X, Y](rule: LearningRule[X, Y], changes: tuple[StepChange, ...]) -> LearningRule[X, Y]:
     return replace(
         rule,

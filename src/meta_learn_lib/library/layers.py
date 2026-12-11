@@ -233,6 +233,16 @@ def recall(shape: tuple[int, ...], hidden: tuple[str, Init, Start]) -> Cell[tupl
     return Cell(step, starter(start_kind, init_state, restrict_keys(frozenset({name}))))
 
 
+def tick[X](name: str) -> Cell[X, X]:
+    def step(p: Par, s: St, x: X) -> Writer[Log, tuple[St, X]]:
+        return pure(Proxy[Log](), (Env.scalars[name].set(s, SCALAR(s.scalars[name] + 1)), x))
+
+    def start(p: Par, key: Callable[[str], PRNG]) -> St:
+        return Env(scalars=pmap({name: SCALAR(jnp.array(0))}))
+
+    return Cell(step, Origin(lambda key: Env(), start))
+
+
 def gru_cell(
     n_in: int,
     n: int,

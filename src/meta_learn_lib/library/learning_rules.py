@@ -62,16 +62,21 @@ def rtrl_like[X, Y](
     only_influence = restrict_keys(influence)
     without_influence = without_keys(influence)
     only_states_and_influence = restrict_keys(states | influence)
-    scale, shift = reduce(lambda so_far, change: step_change(change)(*so_far), rule_input.changes, (1.0, 0.0))
-
-    def changed_credit[T](credit: T) -> tuple[T, T]:
-        return jax.tree.map(lambda g: scale * g, credit), jax.tree.map(lambda g: shift * g, credit)
 
     @do()
     def run(params_state_x: tuple[Par, tuple[St, X]]):
         params, (whole_state, x) = params_state_x
         cell_state = without_influence(whole_state)
         influence_state = only_influence(whole_state)
+        scale, shift = reduce(
+            lambda so_far, change: step_change(change)(cell_state, *so_far),
+            rule_input.changes,
+            (1.0, 0.0),
+        )
+
+        def changed_credit[T](credit: T) -> tuple[T, T]:
+            return jax.tree.map(lambda g: scale * g, credit), jax.tree.map(lambda g: shift * g, credit)
+
         _, vec_to_tracked = jax.flatten_util.ravel_pytree(eqx.filter(only_states(cell_state), eqx.is_inexact_array))
         _, vec_to_target = jax.flatten_util.ravel_pytree(eqx.filter(only_targets(params), eqx.is_inexact_array))
         (next_cell_state, y), cell_pull_back = yield from cell.step.arrow.run((params, (cell_state, x)))

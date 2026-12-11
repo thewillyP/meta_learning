@@ -12,7 +12,7 @@ from .choices.products import Relative
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
 from .choices.step_changes import Damped, Mixed
-from .choices.summaries import Values
+from .choices.summaries import L2, Values
 from .data.constants import MNIST_MEAN, MNIST_STD
 from .data.datasets import (
     Everywhere,
@@ -40,6 +40,7 @@ from .library.layers import (
     conv2d,
     conv_transpose2d,
     gaussian_sample,
+    influence_observed,
     linear,
     lstm,
     norm,
@@ -188,6 +189,7 @@ RNN32_WEIGHTS = frozenset({"W", "U", "b", "V", "c"})
 RNN32_MAPPED = frozenset({"x", "tgt", "h"})
 RNN32_CARRIED = frozenset({"h"})
 RNN32_OWN = RNN32_MAPPED | {"loss", "resets", "clip"}
+RNN32_META_TARGETS = frozenset({"lr"})
 
 rnn32_cell = rnn(
     n_in=RNN32_COLUMNS,
@@ -267,7 +269,7 @@ rnn32_tracked = (
         finite_difference(
             rule=changed(
                 rule=rtrl(
-                    targets=frozenset({"lr"}),
+                    targets=RNN32_META_TARGETS,
                     states=rnn32_inner.state,
                     influence="influence_of_lr",
                 ),
@@ -329,7 +331,7 @@ rnn32_evaluated = pooled_pass(
 rnn32_meta = projected(
     opt=gradient_logged(
         opt=adam(
-            trained=(frozenset({"lr"}), Fresh()),
+            trained=(RNN32_META_TARGETS, Fresh()),
             learning_rate=("meta_lr", Constant(0.0001)),
             weight_decay=("meta_wd", Constant(0.0)),
             momentum=("meta_mom", Constant(0.95)),
@@ -340,7 +342,7 @@ rnn32_meta = projected(
         ),
         logs=(("hypergradient", Values()),),
     ),
-    names=frozenset({"lr"}),
+    names=RNN32_META_TARGETS,
     low=0.0,
     high=math.inf,
 )
@@ -348,10 +350,15 @@ oho_rnn32 = (
     rnn32_tested
     >> drop()
     >> observed(
-        names=frozenset({"lr"}),
+        names=RNN32_META_TARGETS,
         logs=(("hyperparameter", Values()),),
     )
     >> rnn32_tracked
+    >> influence_observed(
+        influence="influence_of_lr",
+        targets=RNN32_META_TARGETS,
+        logs=(("influence_norm", L2()),),
+    )
     >> rnn32_held_out
     >> seed()
 ).learn(rnn32_meta)

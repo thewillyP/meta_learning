@@ -1,6 +1,7 @@
 from typing import Callable
 import equinox as eqx
 import jax
+import jax.flatten_util
 import jax.numpy as jnp
 from donotation import do
 from pyrsistent import pmap
@@ -252,6 +253,23 @@ def observed[X](names: frozenset[str], logs: tuple[tuple[str, Summary], ...]) ->
     def step(p: Par, s: St, x: X):
         seen = keep_left(only_named(s), only_named(p))
         _ = yield from tell(summarized(logs, seen))
+        return pure(Proxy[Log](), (s, x))
+
+    return Cell(step, no_state(lambda key: Env()))
+
+
+def influence_observed[X](
+    influence: str,
+    targets: frozenset[str],
+    logs: tuple[tuple[str, Summary], ...],
+) -> Cell[X, X]:
+    only_targets = restrict_keys(targets)
+
+    @do()
+    def step(p: Par, s: St, x: X):
+        _, vec_to_target = jax.flatten_util.ravel_pytree(eqx.filter(only_targets(p), eqx.is_inexact_array))
+        per_target = jax.vmap(vec_to_target)(s.influences[influence])
+        _ = yield from tell(summarized(logs, per_target))
         return pure(Proxy[Log](), (s, x))
 
     return Cell(step, no_state(lambda key: Env()))

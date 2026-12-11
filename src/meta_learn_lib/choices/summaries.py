@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from typing import Callable, overload
+import equinox as eqx
+import optax
 from plum import dispatch
 from pyrsistent import pmap, pvector
 
@@ -16,10 +18,29 @@ class Summary: ...
 class Values(Summary): ...
 
 
+@dataclass(frozen=True)
+class L2(Summary): ...
+
+
 @overload
 def summarize(t: Values) -> Callable[[str, Env], Log]:
     def per_name(label: str, record: Env) -> Log:
         return Env(arrays=pmap({"/".join((label, name)): to_vector(value).vector for name, value in entries(record)}))
+
+    return per_name
+
+
+@overload
+def summarize(t: L2) -> Callable[[str, Env], Log]:
+    def per_name(label: str, record: Env) -> Log:
+        return Env(
+            arrays=pmap(
+                {
+                    "/".join((label, name)): optax.tree.norm(eqx.filter(value, eqx.is_inexact_array))
+                    for name, value in entries(record)
+                }
+            )
+        )
 
     return per_name
 

@@ -976,6 +976,8 @@ SOS_WHOLE = Region(x_low=0.0, x_high=28.0, y_low=0.0, y_high=28.0)
 SOS_PADDING = {"image": UNLABELED_MASK, "label": LABEL_MASK}
 SOS_PRIOR_SAMPLES = 16
 SOS_GRID_PER_AXIS = 10
+SOS_META_TARGETS = frozenset({"beta", "lr", "wd"})
+SOS_HELD_OUT_OWN = VAE_OWN | {"beta"}
 
 sos_train_data = Sos(
     grid_size=SOS_GRID_SIZE,
@@ -1296,6 +1298,118 @@ SOS_BASELINE_EVALUATION = replace(
     VAE_BASELINE_EVALUATION,
     feeds=(sos_test_feed,),
     log_title="sos_baseline",
+)
+sos_oho_inner = sgd(
+    trained=(VAE_WEIGHTS, Fresh()),
+    learning_rate=("lr", Constant(0.1)),
+    weight_decay=("wd", Constant(0.000001)),
+    momentum=("mom", Constant(0.0)),
+    optstate="opt",
+)
+sos_oho_train_step = (
+    vae_training.reparam(
+        gradient_clip(
+            names=VAE_WEIGHTS,
+            kind=HardClip(1.0),
+            memory="clip",
+        )
+    )
+    >> seed()
+).learn(sos_oho_inner)
+sos_oho_tracked = sos_oho_train_step.gradient(
+    finite_difference(
+        rule=changed(
+            rule=rtrl(
+                targets=SOS_META_TARGETS,
+                states=sos_oho_inner.state,
+                influence="influence_of_hyperparameters",
+            ),
+            changes=(
+                Damped(mu=1e-4),
+                Mixed(beta=0.1),
+            ),
+        ),
+        epsilon=1e-3,
+        step=Relative(),
+    )
+).rename(
+    prefixed(
+        names=VAE_OWN | {"clip"},
+        prefix="train_",
+    )
+)
+sos_oho_held_out = held_out_pass(
+    body=vae_validation,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=SOS_HELD_OUT_OWN,
+    prefix="val_",
+)
+sos_oho_tested = held_out_pass(
+    body=vae_test,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=SOS_HELD_OUT_OWN,
+    prefix="test_",
+)
+sos_oho_evaluated = pooled_pass(
+    body=vae_example.batch(
+        to_map=VAE_MAPPED,
+        size=VAE_TEST_BATCH,
+    ),
+    batches=VAE_TEST_BATCHES,
+    reduce=vae_elbo,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=SOS_HELD_OUT_OWN,
+    prefix="test_",
+)
+sos_meta = projected(
+    opt=gradient_logged(
+        opt=adam(
+            trained=(SOS_META_TARGETS, Fresh()),
+            learning_rate=("meta_lr", Constant(0.0001)),
+            weight_decay=("meta_wd", Constant(0.0)),
+            momentum=("meta_mom", Constant(0.99)),
+            b2=0.999,
+            eps=1e-8,
+            eps_root=0.0,
+            optstate="meta_opt",
+        ),
+        logs=(("hypergradient", Values()),),
+    ),
+    names=SOS_META_TARGETS,
+    low=0.0,
+    high=math.inf,
+)
+oho_sos = (
+    sos_oho_tested
+    >> drop()
+    >> observed(
+        names=SOS_META_TARGETS,
+        logs=(("hyperparameter", Values()),),
+    )
+    >> sos_oho_tracked
+    >> influence_observed(
+        influence="influence_of_hyperparameters",
+        targets=SOS_META_TARGETS,
+        logs=(("influence_norm", L2()),),
+    )
+    >> sos_oho_held_out
+    >> seed()
+).learn(sos_meta)
+OHO_SOS = replace(
+    SOS_BASELINE,
+    program=oho_sos,
+    log_title="oho_sos",
+)
+OHO_SOS_EVALUATION = replace(
+    SOS_BASELINE_EVALUATION,
+    program=sos_oho_evaluated,
+    log_title="oho_sos",
 )
 
 MEMSCAN_PIXELS = 28 * 28

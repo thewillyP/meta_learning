@@ -1174,8 +1174,36 @@ sos_interpolation_sampler = replace(
     ),
     reporter=replace(vae_interpolation_sampler.reporter, pixels=Raw()),
 )
+sos_learner = sgd(
+    trained=(VAE_WEIGHTS, Fresh()),
+    learning_rate=("lr", Constant(0.1)),
+    weight_decay=("wd", Constant(0.0)),
+    momentum=("mom", Constant(0.0)),
+    optstate="opt",
+)
+sos_train_step = (
+    (
+        vae_training.reparam(
+            gradient_clip(
+                names=VAE_WEIGHTS,
+                kind=HardClip(1.0),
+                memory="clip",
+            )
+        )
+        >> seed()
+    )
+    .learn(sos_learner)
+    .rename(
+        prefixed(
+            names=VAE_OWN | {"clip"},
+            prefix="train_",
+        )
+    )
+)
+sos_baseline = vae_tested >> drop() >> sos_train_step >> vae_held_out >> drop()
 SOS_BASELINE = replace(
     VAE_BASELINE,
+    program=sos_baseline,
     feeds=(sos_train_feed, sos_validation_feed, sos_test_feed),
     calls=1_000,
     log_title="sos_baseline",

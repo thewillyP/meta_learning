@@ -18,7 +18,7 @@ from ..choices.products import Exact, FiniteDifference, ProbeStep, probe_step
 from ..choices.step_changes import StepChange, step_change
 from ..environment.env import Env, Log, Par, St
 from ..environment.learning_rule import LearningRule, RuleInput
-from ..environment.origin import Origin
+from ..environment.origin import Origin, both
 from ..environment.record import keep_left, restrict_keys, without_keys
 from ..lib_types import JACOBIAN, PRNG
 from ..utility.distributions import SAMPLER
@@ -224,7 +224,12 @@ def rtrl[X, Y](targets: frozenset[str], states: frozenset[str], influence: str) 
 
         return Origin(lambda key: Env(), start)
 
-    return LearningRule(on_cell, gradient_memory_origin)
+    return LearningRule(
+        targets=targets,
+        states=states,
+        on_cell=on_cell,
+        gradient_memory_origin=gradient_memory_origin,
+    )
 
 
 def uoro[X, Y](
@@ -278,7 +283,12 @@ def uoro[X, Y](
 
         return Origin(lambda key: Env(), start)
 
-    return LearningRule(on_cell, gradient_memory_origin)
+    return LearningRule(
+        targets=targets,
+        states=states,
+        on_cell=on_cell,
+        gradient_memory_origin=gradient_memory_origin,
+    )
 
 
 def rflo[X, Y](targets: frozenset[str], states: frozenset[str], influence: str, decay: str) -> LearningRule[X, Y]:
@@ -331,4 +341,68 @@ def finite_difference[X, Y](rule: LearningRule[X, Y], epsilon: float, step: Prob
                 ),
             )
         ),
+    )
+
+
+def smoothed[X, Y](rule: LearningRule[X, Y], decay: float, memory: str) -> LearningRule[X, Y]:
+    only_targets = restrict_keys(rule.targets)
+    only_states = restrict_keys(rule.states)
+    without_states = without_keys(rule.states)
+    only_memory = restrict_keys(frozenset({memory}))
+    without_memory = without_keys(frozenset({memory}))
+
+    def on_cell(rule_input: RuleInput[X, Y]) -> Mealy[Log, Par, Par, St, St, X, X, Y, Y]:
+        cell = rule_input.cell
+        merge = cell.step.monoid.mappend
+
+        @do()
+        def run(params_state_x: tuple[Par, tuple[St, X]]):
+            params, (whole_state, x) = params_state_x
+            cell_state = without_memory(whole_state)
+            tracked = to_vector(only_states(cell_state))
+            _, vec_to_tracked = jax.flatten_util.ravel_pytree(eqx.filter(only_states(cell_state), eqx.is_inexact_array))
+            theta, vec_to_target = jax.flatten_util.ravel_pytree(eqx.filter(only_targets(params), eqx.is_inexact_array))
+            (next_cell_state, y), cell_pull_back = yield from cell.step.arrow.run((params, (cell_state, x)))
+            zero_untracked_next_state = zero_cotangent_like(without_states(next_cell_state))
+            zero_y = zero_cotangent_like(y)
+
+            def row(grad_next_tracked: jax.Array) -> jax.Array:
+                grad_next_cell_state = merge(vec_to_tracked(grad_next_tracked), zero_untracked_next_state)
+                grad_params, _ = cell_pull_back((grad_next_cell_state, zero_y)).value
+                grad_targets, _ = jax.flatten_util.ravel_pytree(only_targets(grad_params))
+                return grad_targets
+
+            def push(delta_targets: jax.Array, delta_tracked: jax.Array) -> jax.Array:
+                (delta_next_tracked,) = jax.linear_transpose(row, tracked.vector)(delta_targets)
+                return delta_next_tracked
+
+            immediate = immediate_influence(push, row, (tracked.vector.size, theta.size))
+            average = decay * whole_state.influences[memory] + (1.0 - decay) * immediate
+
+            @do()
+            def pull_back(grads: tuple[St, Y]):
+                grad_next_state, grad_y = grads
+                grad_params, (grad_state, grad_x) = yield from cell_pull_back((without_memory(grad_next_state), grad_y))
+                grad_next_tracked, _ = jax.flatten_util.ravel_pytree(only_states(grad_next_state))
+                grad_targets = vec_to_target(grad_next_tracked @ (average - immediate))
+                zero_memory = zero_cotangent_like(only_memory(whole_state))
+                return pure(Proxy[Log](), (merge(grad_params, grad_targets), (merge(grad_state, zero_memory), grad_x)))
+
+            next_memory = Env(influences=pmap({memory: JACOBIAN(average)}))
+            return pure(Proxy[Log](), ((merge(next_cell_state, next_memory), y), pull_back))
+
+        return rule.on_cell(replace(rule_input, cell=Mealy(ParaLens(Lens(run), cell.step.monoid))))
+
+    def gradient_memory_origin(start_cell: Callable[[Par, Callable[[str], PRNG]], St]) -> Origin:
+        def start(p: Par, key: Callable[[str], PRNG]) -> St:
+            tracked = to_vector(only_states(start_cell(p, key))).vector
+            theta = to_vector(only_targets(p)).vector
+            return Env(influences=pmap({memory: JACOBIAN(jnp.zeros((tracked.size, theta.size), tracked.dtype))}))
+
+        return both(rule.gradient_memory_origin(start_cell), Origin(lambda key: Env(), start))
+
+    return replace(
+        rule,
+        on_cell=on_cell,
+        gradient_memory_origin=gradient_memory_origin,
     )

@@ -18,5 +18,7 @@ class RuleInput[X, Y]:
 
 @dataclass(frozen=True)
 class LearningRule[X, Y]:
+    targets: frozenset[str]
+    states: frozenset[str]
     on_cell: Callable[[RuleInput[X, Y]], Mealy[Log, Par, Par, St, St, X, X, Y, Y]]
     gradient_memory_origin: Callable[[Callable[[Par, Callable[[str], PRNG]], St]], Origin]

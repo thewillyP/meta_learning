@@ -126,6 +126,16 @@ class Sos(Dataset):
 
 
 @dataclass(frozen=True)
+class NtmCopy(Dataset):
+    min_length: int
+    max_length: int
+    bits_per_vector: int
+    count: int
+    mask_value: float
+    seed: int
+
+
+@dataclass(frozen=True)
 class Spacing: ...
 
 
@@ -360,6 +370,29 @@ def load(kind: Sos, root: str, global_seed: int) -> grain.MapDataset[tuple[np.nd
     centers = center_points(kind.centers, kind.grid_size, rng).astype(np.float32)
     examples = grain.MapDataset.range(len(centers))
     return examples.map(lambda row: (cross(kind.grid_size, kind.sigma_x, kind.sigma_y, centers[row]), centers[row]))
+
+
+@overload
+def load(kind: NtmCopy, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    def example(key: PRNG) -> tuple[jax.Array, jax.Array]:
+        length_key, pattern_key = jax.random.split(key)
+        length = jax.random.randint(length_key, (), kind.min_length, kind.max_length + 1)
+        pattern = jax.random.bernoulli(pattern_key, 0.5, (kind.max_length, kind.bits_per_vector)).astype(jnp.float32)
+        shown = jnp.concatenate([pattern, jnp.zeros((kind.max_length + 1, kind.bits_per_vector), jnp.float32)])
+        step = jnp.arange(len(shown))
+        reading = step < length
+        marking = step == length
+        writing = jnp.roll(reading, length + 1)
+        recalled = jnp.roll(shown, length + 1, axis=0)
+        bits_in = jnp.where(reading[:, None], shown, 0.0) + marking[:, None]
+        end_channel = marking[:, None].astype(jnp.float32)
+        inputs = jnp.concatenate([bits_in, end_channel], axis=1)
+        targets = jnp.where(writing[:, None], recalled, kind.mask_value)
+        return inputs, targets
+
+    key = PRNG(jax.random.key(fold_in(global_seed, zlib.crc32(b"ntm copy"), kind.seed)))
+    inputs, targets = (np.asarray(field) for field in jax.vmap(example)(PRNG(jax.random.split(key, kind.count))))
+    return grain.MapDataset.range(kind.count).map(lambda row: (inputs[row], targets[row]))
 
 
 @overload

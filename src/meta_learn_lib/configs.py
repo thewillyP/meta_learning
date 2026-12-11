@@ -6,6 +6,7 @@ import jax
 from .choices.activations import Relu, Softmax, Tanh, activation
 from .choices.clips import HardClip
 from .choices.initializers import Constant, LecunNormal, Zeros
+from .choices.momenta import AdamMoments
 from .choices.norms import GroupNorm, NoNorm
 from .choices.priors import GaussianPrior
 from .choices.products import Relative
@@ -51,7 +52,7 @@ from .library.layers import (
 )
 from .library.learning_rules import changed, finite_difference, rtrl
 from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
-from .library.optimizers import adam, gradient_logged, projected, sgd
+from .library.optimizers import adam, exponentiated_gradient_descent, gradient_logged, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, fst, halves, identity, interpolate, last, log, paired, reshape, seed
@@ -472,6 +473,8 @@ VAE_DISENTANGLEMENT_SAMPLES = 10_000
 VAE_MAPPED = frozenset({"image", "noise"})
 VAE_CARRIED = frozenset[str]()
 VAE_OWN = VAE_MAPPED | {"loss", "reconstruction", "kl", "resets"}
+VAE_META_TARGETS = frozenset({"beta", "lr", "wd"})
+VAE_HELD_OUT_OWN = VAE_OWN | {"beta"}
 VAE_WEIGHTS = frozenset(
     {
         "encoder_conv1",
@@ -970,14 +973,130 @@ VAE_BASELINE_EVALUATION = replace(
     samplers=(),
 )
 
+vae_oho_elbo = (
+    (masked_mean() >> log("reconstruction"))
+    @ (masked_mean() >> log("kl") >> weighted(("beta", Constant(0.00001))))
+) >> add()
+vae_oho_inner = sgd(
+    trained=(VAE_WEIGHTS, Fresh()),
+    learning_rate=("lr", Constant(0.00001)),
+    weight_decay=("wd", Constant(0.00001)),
+    momentum=("mom", Constant(0.0)),
+    optstate="opt",
+)
+vae_oho_train_step = (
+    batched_loss(
+        example=vae_example,
+        mapped=VAE_MAPPED,
+        size=VAE_TRAIN_BATCH,
+        reduce=vae_oho_elbo,
+    )
+    >> seed()
+).learn(vae_oho_inner)
+vae_oho_tracked = vae_oho_train_step.gradient(
+    finite_difference(
+        rule=changed(
+            rule=rtrl(
+                targets=VAE_META_TARGETS,
+                states=vae_oho_inner.state,
+                influence="influence_of_hyperparameters",
+            ),
+            changes=(
+                Damped(mu=1e-3),
+                Mixed(beta=0.1),
+            ),
+        ),
+        epsilon=1e-3,
+        step=Relative(),
+    )
+).rename(
+    prefixed(
+        names=VAE_OWN,
+        prefix="train_",
+    )
+)
+vae_oho_held_out = held_out_pass(
+    body=vae_validation,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=VAE_HELD_OUT_OWN,
+    prefix="val_",
+)
+vae_oho_tested = held_out_pass(
+    body=vae_test,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=VAE_HELD_OUT_OWN,
+    prefix="test_",
+)
+vae_oho_evaluated = pooled_pass(
+    body=vae_example.batch(
+        to_map=VAE_MAPPED,
+        size=VAE_TEST_BATCH,
+    ),
+    batches=VAE_TEST_BATCHES,
+    reduce=vae_elbo,
+    trained=(VAE_WEIGHTS, Fresh()),
+    to_reset=VAE_CARRIED,
+    prng="resets",
+    own=VAE_HELD_OUT_OWN,
+    prefix="test_",
+)
+vae_meta = projected(
+    opt=gradient_logged(
+        opt=exponentiated_gradient_descent(
+            trained=(VAE_META_TARGETS, Fresh()),
+            learning_rate=("meta_lr", Constant(0.001)),
+            weight_decay=("meta_wd", Constant(0.0)),
+            momentum=("meta_mom", Constant(0.9)),
+            momentum_kind=AdamMoments(
+                b2=0.999,
+                eps=1e-8,
+                eps_root=0.0,
+            ),
+            optstate="meta_opt",
+        ),
+        logs=(("hypergradient", Values()),),
+    ),
+    names=VAE_META_TARGETS,
+    low=0.0,
+    high=math.inf,
+)
+oho_vae = (
+    vae_oho_tested
+    >> drop()
+    >> observed(
+        names=VAE_META_TARGETS,
+        logs=(("hyperparameter", Values()),),
+    )
+    >> vae_oho_tracked
+    >> influence_observed(
+        influence="influence_of_hyperparameters",
+        targets=VAE_META_TARGETS,
+        logs=(("influence_norm", L2()),),
+    )
+    >> vae_oho_held_out
+    >> seed()
+).learn(vae_meta)
+OHO_VAE = replace(
+    VAE_BASELINE,
+    program=oho_vae,
+    log_title="oho_vae",
+)
+OHO_VAE_EVALUATION = replace(
+    VAE_BASELINE_EVALUATION,
+    program=vae_oho_evaluated,
+    log_title="oho_vae",
+)
+
 SOS_GRID_SIZE = 28
 SOS_HOLE = Region(x_low=6.0, x_high=22.0, y_low=6.0, y_high=22.0)
 SOS_WHOLE = Region(x_low=0.0, x_high=28.0, y_low=0.0, y_high=28.0)
 SOS_PADDING = {"image": UNLABELED_MASK, "label": LABEL_MASK}
 SOS_PRIOR_SAMPLES = 16
 SOS_GRID_PER_AXIS = 10
-SOS_META_TARGETS = frozenset({"beta", "lr", "wd"})
-SOS_HELD_OUT_OWN = VAE_OWN | {"beta"}
 
 sos_train_data = Sos(
     grid_size=SOS_GRID_SIZE,
@@ -1320,7 +1439,7 @@ sos_oho_tracked = sos_oho_train_step.gradient(
     finite_difference(
         rule=changed(
             rule=rtrl(
-                targets=SOS_META_TARGETS,
+                targets=VAE_META_TARGETS,
                 states=sos_oho_inner.state,
                 influence="influence_of_hyperparameters",
             ),
@@ -1338,39 +1457,10 @@ sos_oho_tracked = sos_oho_train_step.gradient(
         prefix="train_",
     )
 )
-sos_oho_held_out = held_out_pass(
-    body=vae_validation,
-    trained=(VAE_WEIGHTS, Fresh()),
-    to_reset=VAE_CARRIED,
-    prng="resets",
-    own=SOS_HELD_OUT_OWN,
-    prefix="val_",
-)
-sos_oho_tested = held_out_pass(
-    body=vae_test,
-    trained=(VAE_WEIGHTS, Fresh()),
-    to_reset=VAE_CARRIED,
-    prng="resets",
-    own=SOS_HELD_OUT_OWN,
-    prefix="test_",
-)
-sos_oho_evaluated = pooled_pass(
-    body=vae_example.batch(
-        to_map=VAE_MAPPED,
-        size=VAE_TEST_BATCH,
-    ),
-    batches=VAE_TEST_BATCHES,
-    reduce=vae_elbo,
-    trained=(VAE_WEIGHTS, Fresh()),
-    to_reset=VAE_CARRIED,
-    prng="resets",
-    own=SOS_HELD_OUT_OWN,
-    prefix="test_",
-)
 sos_meta = projected(
     opt=gradient_logged(
         opt=adam(
-            trained=(SOS_META_TARGETS, Fresh()),
+            trained=(VAE_META_TARGETS, Fresh()),
             learning_rate=("meta_lr", Constant(0.0001)),
             weight_decay=("meta_wd", Constant(0.0)),
             momentum=("meta_mom", Constant(0.99)),
@@ -1381,24 +1471,24 @@ sos_meta = projected(
         ),
         logs=(("hypergradient", Values()),),
     ),
-    names=SOS_META_TARGETS,
+    names=VAE_META_TARGETS,
     low=0.0,
     high=math.inf,
 )
 oho_sos = (
-    sos_oho_tested
+    vae_oho_tested
     >> drop()
     >> observed(
-        names=SOS_META_TARGETS,
+        names=VAE_META_TARGETS,
         logs=(("hyperparameter", Values()),),
     )
     >> sos_oho_tracked
     >> influence_observed(
         influence="influence_of_hyperparameters",
-        targets=SOS_META_TARGETS,
+        targets=VAE_META_TARGETS,
         logs=(("influence_norm", L2()),),
     )
-    >> sos_oho_held_out
+    >> vae_oho_held_out
     >> seed()
 ).learn(sos_meta)
 OHO_SOS = replace(
@@ -1408,7 +1498,7 @@ OHO_SOS = replace(
 )
 OHO_SOS_EVALUATION = replace(
     SOS_BASELINE_EVALUATION,
-    program=sos_oho_evaluated,
+    program=vae_oho_evaluated,
     log_title="oho_sos",
 )
 

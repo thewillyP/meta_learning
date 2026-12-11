@@ -89,11 +89,23 @@ class Dataset: ...
 
 
 @dataclass(frozen=True)
-class Mnist(Dataset):
+class ImageFiles(Dataset):
     train: bool
     pixels: Pixels
     cut: Cut
     spurious_pixel: bool
+
+
+@dataclass(frozen=True)
+class Mnist(ImageFiles): ...
+
+
+@dataclass(frozen=True)
+class FashionMnist(ImageFiles): ...
+
+
+@dataclass(frozen=True)
+class Cifar10(ImageFiles): ...
 
 
 @dataclass(frozen=True)
@@ -275,9 +287,33 @@ def cross(grid_size: int, sigma_x: float, sigma_y: float, center: np.ndarray) ->
 
 
 @overload
-def load(kind: Mnist, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
-    files = torchvision.datasets.MNIST(root=root, train=kind.train, download=True)
-    examples = grain.MapDataset.source(files)
+def image_files(kind: Mnist, root: str) -> torchvision.datasets.VisionDataset:
+    return torchvision.datasets.MNIST(root=root, train=kind.train, download=True)
+
+
+@overload
+def image_files(kind: FashionMnist, root: str) -> torchvision.datasets.VisionDataset:
+    return torchvision.datasets.FashionMNIST(root=root, train=kind.train, download=True)
+
+
+@overload
+def image_files(kind: Cifar10, root: str) -> torchvision.datasets.VisionDataset:
+    return torchvision.datasets.CIFAR10(root=root, train=kind.train, download=True)
+
+
+@overload
+def image_files(kind: ImageFiles, root: str) -> torchvision.datasets.VisionDataset:
+    raise TypeError(f"no image files for {type(kind).__name__}")
+
+
+@dispatch
+def image_files(kind: ImageFiles, root: str) -> torchvision.datasets.VisionDataset:
+    raise TypeError(f"no image files for {type(kind).__name__}")
+
+
+@overload
+def load(kind: ImageFiles, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    examples = grain.MapDataset.source(image_files(kind, root))
     marked = examples.map(with_spurious_pixel) if kind.spurious_pixel else examples
     to_pixels = torchvision.transforms.Compose([torchvision.transforms.ToTensor(), pixel_function(kind.pixels)])
     return marked.map(lambda example: (cut(kind.cut, to_pixels(example[0]).numpy()), np.asarray(example[1])))

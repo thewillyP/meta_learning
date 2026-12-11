@@ -2,18 +2,20 @@ from typing import Callable
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from pyrsistent import pmap
+from donotation import do
+from pyrsistent import pmap, pvector
 
 from ..backend.autodiff import R
 from ..category.lib_types import Proxy
-from ..category.writer import Writer, pure
+from ..category.writer import Writer, pure, tell
 from ..choices.activations import Activation, activation
 from ..choices.initializers import Init, LecunNormal, Orthogonal, Zeros, initializer
 from ..choices.norms import Norm, normalizer
 from ..choices.starters import Start, no_state, starter
+from ..choices.summaries import Summary, summarize
 from ..environment.env import Env, Log, Par, St
 from ..environment.origin import Origin, both
-from ..environment.record import restrict_keys
+from ..environment.record import fold, keep_left, restrict_keys
 from ..language.term import Cell, Lift, Source, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
 from .wiring import fst
@@ -241,6 +243,18 @@ def tick[X](name: str) -> Cell[X, X]:
         return Env(scalars=pmap({name: SCALAR(jnp.array(0))}))
 
     return Cell(step, Origin(lambda key: Env(), start))
+
+
+def observed[X](names: frozenset[str], logs: tuple[tuple[str, Summary], ...]) -> Cell[X, X]:
+    only_named = restrict_keys(names)
+
+    @do()
+    def step(p: Par, s: St, x: X):
+        seen = keep_left(only_named(s), only_named(p))
+        _ = yield from tell(fold(pvector(summarize(kind)(label, seen) for label, kind in logs)))
+        return pure(Proxy[Log](), (s, x))
+
+    return Cell(step, no_state(lambda key: Env()))
 
 
 def gru_cell(

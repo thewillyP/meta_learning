@@ -12,6 +12,7 @@ from .choices.products import Relative
 from .choices.reductions import PerExample
 from .choices.starters import Fresh, Start, Stored
 from .choices.step_changes import Damped, Mixed
+from .choices.summaries import Values
 from .data.constants import MNIST_MEAN, MNIST_STD
 from .data.datasets import (
     Everywhere,
@@ -34,7 +35,19 @@ from .data.pools import Examples, Part, Pool, Split
 from .language.layout import layout
 from .language.term import Term
 from .library.feedback import memory_scan
-from .library.layers import bias, conv2d, conv_transpose2d, gaussian_sample, linear, lstm, norm, rnn, source, weighted
+from .library.layers import (
+    bias,
+    conv2d,
+    conv_transpose2d,
+    gaussian_sample,
+    linear,
+    lstm,
+    norm,
+    observed,
+    rnn,
+    source,
+    weighted,
+)
 from .library.learning_rules import changed, finite_difference, rtrl
 from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
 from .library.optimizers import adam, projected, sgd
@@ -328,7 +341,17 @@ rnn32_meta = projected(
     low=0.0,
     high=math.inf,
 )
-oho_rnn32 = (rnn32_tested >> drop() >> rnn32_tracked >> rnn32_held_out >> seed()).learn(rnn32_meta)
+oho_rnn32 = (
+    rnn32_tested
+    >> drop()
+    >> observed(
+        names=frozenset({"lr"}),
+        logs=(("hyperparameter", Values()),),
+    )
+    >> rnn32_tracked
+    >> rnn32_held_out
+    >> seed()
+).learn(rnn32_meta)
 rnn32_train_data = Mnist(
     train=True,
     pixels=Normalize(mean=MNIST_MEAN, std=MNIST_STD),

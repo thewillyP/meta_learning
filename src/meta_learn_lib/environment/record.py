@@ -34,8 +34,13 @@ def recordwise() -> Monoid[Env, Env]:
     return Monoid(mapwise(lambda _: pmap()), mappend)
 
 
+def entries(e: Env) -> tuple[tuple[str, PyTree], ...]:
+    maps = jax.tree.leaves(e, is_leaf=lambda x: isinstance(x, pyrsistent.PMap))
+    return tuple((name, value) for found in maps for name, value in found.items())
+
+
 def names(e: Env) -> frozenset[str]:
-    return frozenset().union(*(m.keys() for m in jax.tree.leaves(e, is_leaf=lambda x: isinstance(x, pyrsistent.PMap))))
+    return frozenset(name for name, _ in entries(e))
 
 
 def restrict_keys(names: frozenset[str]) -> Callable[[Env], Env]:

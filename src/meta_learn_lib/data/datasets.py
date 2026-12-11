@@ -136,6 +136,17 @@ class NtmCopy(Dataset):
 
 
 @dataclass(frozen=True)
+class DelayAdd(Dataset):
+    first_delay: int
+    second_delay: int
+    stretch: int
+    bits: int
+    count: int
+    mask_value: float
+    seed: int
+
+
+@dataclass(frozen=True)
 class Spacing: ...
 
 
@@ -296,6 +307,15 @@ def cross(grid_size: int, sigma_x: float, sigma_y: float, center: np.ndarray) ->
     return (vertical + horizontal)[None].astype(np.float32)
 
 
+def generated(
+    example: Callable[[PRNG], tuple[jax.Array, ...]],
+    key: PRNG,
+    count: int,
+) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    fields = tuple(np.asarray(field) for field in jax.vmap(example)(PRNG(jax.random.split(key, count))))
+    return grain.MapDataset.range(count).map(lambda row: tuple(field[row] for field in fields))
+
+
 @overload
 def image_files(kind: Mnist, root: str) -> torchvision.datasets.VisionDataset:
     return torchvision.datasets.MNIST(root=root, train=kind.train, download=True)
@@ -391,8 +411,21 @@ def load(kind: NtmCopy, root: str, global_seed: int) -> grain.MapDataset[tuple[n
         return inputs, targets
 
     key = PRNG(jax.random.key(fold_in(global_seed, zlib.crc32(b"ntm copy"), kind.seed)))
-    inputs, targets = (np.asarray(field) for field in jax.vmap(example)(PRNG(jax.random.split(key, kind.count))))
-    return grain.MapDataset.range(kind.count).map(lambda row: (inputs[row], targets[row]))
+    return generated(example, key, kind.count)
+
+
+@overload
+def load(kind: DelayAdd, root: str, global_seed: int) -> grain.MapDataset[tuple[np.ndarray, ...]]:
+    def example(key: PRNG) -> tuple[jax.Array, jax.Array]:
+        shown = jax.random.bernoulli(key, 0.5, (kind.bits,)).astype(jnp.float32)
+        answer = 0.5 + 0.5 * jnp.roll(shown, kind.first_delay) - 0.25 * jnp.roll(shown, kind.second_delay)
+        answerable = jnp.arange(kind.bits) >= max(kind.first_delay, kind.second_delay)
+        inputs = jnp.stack([shown, 1 - shown], axis=1)
+        targets = jnp.where(answerable[:, None], jnp.stack([answer, 1 - answer], axis=1), kind.mask_value)
+        return jnp.repeat(inputs, kind.stretch, axis=0), jnp.repeat(targets, kind.stretch, axis=0)
+
+    key = PRNG(jax.random.key(fold_in(global_seed, zlib.crc32(b"delay add"), kind.seed)))
+    return generated(example, key, kind.count)
 
 
 @overload

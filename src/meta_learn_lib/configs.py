@@ -50,7 +50,7 @@ from .library.layers import (
 )
 from .library.learning_rules import changed, finite_difference, rtrl
 from .library.losses import cross_entropy_with_integer_labels, kl_gaussian, masked_mean, squared_error
-from .library.optimizers import adam, projected, sgd
+from .library.optimizers import adam, gradient_logged, projected, sgd
 from .library.reparametrizations import gradient_clip
 from .library.validation import validation
 from .library.wiring import add, copy, drop, fst, halves, identity, interpolate, last, log, paired, reshape, seed
@@ -327,15 +327,18 @@ rnn32_evaluated = pooled_pass(
     prefix="test_",
 )
 rnn32_meta = projected(
-    opt=adam(
-        trained=(frozenset({"lr"}), Fresh()),
-        learning_rate=("meta_lr", Constant(0.0001)),
-        weight_decay=("meta_wd", Constant(0.0)),
-        momentum=("meta_mom", Constant(0.95)),
-        b2=0.9999,
-        eps=1e-8,
-        eps_root=0.0,
-        optstate="meta_opt",
+    opt=gradient_logged(
+        opt=adam(
+            trained=(frozenset({"lr"}), Fresh()),
+            learning_rate=("meta_lr", Constant(0.0001)),
+            weight_decay=("meta_wd", Constant(0.0)),
+            momentum=("meta_mom", Constant(0.95)),
+            b2=0.9999,
+            eps=1e-8,
+            eps_root=0.0,
+            optstate="meta_opt",
+        ),
+        logs=(("hypergradient", Values()),),
     ),
     names=frozenset({"lr"}),
     low=0.0,

@@ -3,7 +3,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from donotation import do
-from pyrsistent import pmap, pvector
+from pyrsistent import pmap
 
 from ..backend.autodiff import R
 from ..category.lib_types import Proxy
@@ -12,10 +12,10 @@ from ..choices.activations import Activation, activation
 from ..choices.initializers import Init, LecunNormal, Orthogonal, Zeros, initializer
 from ..choices.norms import Norm, normalizer
 from ..choices.starters import Start, no_state, starter
-from ..choices.summaries import Summary, summarize
+from ..choices.summaries import Summary, summarized
 from ..environment.env import Env, Log, Par, St
 from ..environment.origin import Origin, both
-from ..environment.record import fold, keep_left, restrict_keys
+from ..environment.record import keep_left, restrict_keys
 from ..language.term import Cell, Lift, Source, Term
 from ..lib_types import ACTIVATION, BIAS, PRNG, SCALAR
 from .wiring import fst
@@ -251,7 +251,7 @@ def observed[X](names: frozenset[str], logs: tuple[tuple[str, Summary], ...]) ->
     @do()
     def step(p: Par, s: St, x: X):
         seen = keep_left(only_named(s), only_named(p))
-        _ = yield from tell(fold(pvector(summarize(kind)(label, seen) for label, kind in logs)))
+        _ = yield from tell(summarized(logs, seen))
         return pure(Proxy[Log](), (s, x))
 
     return Cell(step, no_state(lambda key: Env()))

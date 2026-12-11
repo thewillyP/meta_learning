@@ -12,10 +12,11 @@ from ..backend.autodiff import detach
 from ..category.lens import Lens, wiring
 from ..category.lib_types import Monoid, Proxy
 from ..category.paralens import ParaLens
-from ..category.writer import Writer, pure
+from ..category.writer import Writer, pure, tell
 from ..choices.initializers import Init, initializer
 from ..choices.momenta import Momentum, momentum_step
 from ..choices.starters import Start, starter
+from ..choices.summaries import Summary, summarized
 from ..environment.env import HP, Env, Log, Par, St
 from ..environment.optimizer import Optimizer
 from ..environment.origin import Origin
@@ -136,6 +137,18 @@ def sign_scaled(opt: Optimizer) -> Optimizer:
         def backward(dp: Par) -> Writer[Log, Par]:
             gradient = eqx.filter(dp, eqx.is_inexact_array)
             return pure(Proxy[Log](), jax.tree.map(lambda g, w: g * jnp.sign(w), gradient, weights))
+
+        return pure(Proxy[Log](), (p, backward))
+
+    return replace(opt, reparam=ParaLens(opt.reparam.arrow >> Lens(run), opt.reparam.monoid))
+
+
+def gradient_logged(opt: Optimizer, logs: tuple[tuple[str, Summary], ...]) -> Optimizer:
+    def run(p: Par) -> Writer[Log, tuple[Par, Callable[[Par], Writer[Log, Par]]]]:
+        @do()
+        def backward(dp: Par):
+            _ = yield from tell(summarized(logs, eqx.filter(dp, eqx.is_inexact_array)))
+            return pure(Proxy[Log](), dp)
 
         return pure(Proxy[Log](), (p, backward))
 

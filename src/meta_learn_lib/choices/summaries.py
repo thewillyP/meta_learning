@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 from typing import Callable, overload
 from plum import dispatch
-from pyrsistent import pmap
+from pyrsistent import pmap, pvector
 
 from ..environment.env import Env, Log
-from ..environment.record import entries
+from ..environment.record import entries, fold
 from ..utility.util import to_vector
 
 
@@ -32,3 +32,7 @@ def summarize(t: Summary) -> Callable[[str, Env], Log]:
 @dispatch
 def summarize(t: Summary) -> Callable[[str, Env], Log]:
     raise TypeError(f"no summary for {type(t).__name__}")
+
+
+def summarized(logs: tuple[tuple[str, Summary], ...], record: Env) -> Log:
+    return fold(pvector(summarize(kind)(label, record) for label, kind in logs))

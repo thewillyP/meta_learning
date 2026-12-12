@@ -10,6 +10,7 @@ from ..backend.autodiff import R
 from ..category.lib_types import Proxy
 from ..category.writer import Writer, pure, tell
 from ..choices.activations import Activation, activation
+from ..choices.augmentations import Augmentation, augmenter
 from ..choices.initializers import Init, LecunNormal, Orthogonal, Zeros, initializer
 from ..choices.norms import Norm, normalizer
 from ..choices.starters import Start, no_state, starter
@@ -148,6 +149,19 @@ def gaussian_sample(prng: str) -> Cell[tuple[jax.Array, jax.Array], jax.Array]:
         noise_key, next_key = jax.random.split(s.prngs[prng])
         z = mu + jnp.exp(0.5 * log_var) * jax.random.normal(noise_key, mu.shape, mu.dtype)
         return pure(Proxy[Log](), (Env.prngs[prng].set(s, PRNG(next_key)), z))
+
+    def start(p: Par, key: Callable[[str], PRNG]) -> St:
+        return Env(prngs=pmap({prng: key(prng)}))
+
+    return Cell(step, Origin(lambda key: Env(), start))
+
+
+def augmented(kind: Augmentation, prng: str) -> Cell[jax.Array, jax.Array]:
+    augment = augmenter(kind)
+
+    def step(p: Par, s: St, image: jax.Array) -> Writer[Log, tuple[St, jax.Array]]:
+        draw_key, next_key = jax.random.split(s.prngs[prng])
+        return pure(Proxy[Log](), (Env.prngs[prng].set(s, PRNG(next_key)), augment(PRNG(draw_key), image)))
 
     def start(p: Par, key: Callable[[str], PRNG]) -> St:
         return Env(prngs=pmap({prng: key(prng)}))

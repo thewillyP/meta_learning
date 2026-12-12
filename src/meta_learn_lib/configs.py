@@ -5,6 +5,7 @@ import jax
 
 from .choices.activations import Relu, Softmax, Tanh, activation
 from .choices.clips import HardClip
+from .choices.cuts import Patches, Whole
 from .choices.initializers import Constant, LecunNormal, Zeros
 from .choices.momenta import AdamMoments
 from .choices.norms import GroupNorm, NoNorm
@@ -23,13 +24,11 @@ from .data.datasets import (
     Normalize,
     OnGrid,
     Outside,
-    Patches,
     PriorDraws,
     Quantile,
     Raw,
     Region,
     Sos,
-    Whole,
 )
 from .data.feed import Feed
 from .data.pools import Examples, Part, Pool, Split

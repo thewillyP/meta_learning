@@ -11,6 +11,7 @@ import torchvision
 from PIL import Image
 from plum import dispatch
 
+from ..choices.cuts import Cut, cut
 from ..choices.priors import Prior, draw_function, quantile_function
 from ..lib_types import PRNG
 from ..utility.util import fold_in
@@ -33,20 +34,6 @@ class Binarize(Pixels):
 
 @dataclass(frozen=True)
 class Raw(Pixels): ...
-
-
-@dataclass(frozen=True)
-class Cut: ...
-
-
-@dataclass(frozen=True)
-class Whole(Cut): ...
-
-
-@dataclass(frozen=True)
-class Patches(Cut):
-    height: int
-    width: int
 
 
 @dataclass(frozen=True)
@@ -221,30 +208,6 @@ def inverse_pixel_function(kind: Pixels) -> Callable[[np.ndarray], np.ndarray]:
 @dispatch
 def inverse_pixel_function(kind: Pixels) -> Callable[[np.ndarray], np.ndarray]:
     raise TypeError(f"no inverse pixel function for {type(kind).__name__}")
-
-
-@overload
-def cut(kind: Whole, image: np.ndarray) -> np.ndarray:
-    return image
-
-
-@overload
-def cut(kind: Patches, image: np.ndarray) -> np.ndarray:
-    channels, _, width = image.shape
-    rows = image.reshape(channels, -1, kind.height, width)
-    grid = rows.reshape(*rows.shape[:3], -1, kind.width)
-    reading_order = grid.transpose(1, 3, 0, 2, 4)
-    return reading_order.reshape(-1, channels, kind.height, kind.width)
-
-
-@overload
-def cut(kind: Cut, image: np.ndarray) -> np.ndarray:
-    raise TypeError(f"no cut for {type(kind).__name__}")
-
-
-@dispatch
-def cut(kind: Cut, image: np.ndarray) -> np.ndarray:
-    raise TypeError(f"no cut for {type(kind).__name__}")
 
 
 def with_spurious_pixel(example: tuple[Image.Image, int]) -> tuple[Image.Image, int]:

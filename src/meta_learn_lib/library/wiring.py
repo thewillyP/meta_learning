@@ -5,6 +5,7 @@ from ..backend import autodiff
 from ..backend.autodiff import R, logged
 from ..category import lens
 from ..category.lib_types import Proxy, Unit
+from ..choices.cuts import Cut, cut
 from ..environment.env import Env
 from ..language.term import Lift, Term
 
@@ -71,6 +72,10 @@ def halves() -> Lift[jax.Array, tuple[jax.Array, jax.Array]]:
 
 def reshape(shape: tuple[int, ...]) -> Lift[jax.Array, jax.Array]:
     return Lift(R(lambda x: jnp.reshape(x, shape)))
+
+
+def cut_image(kind: Cut) -> Lift[jax.Array, jax.Array]:
+    return Lift(R(lambda image: cut(kind, image)))
 
 
 def log(name: str) -> Lift[jax.Array, jax.Array]:
